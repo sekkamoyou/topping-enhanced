@@ -15,7 +15,7 @@ A Windows mixer for the TOPPING E2x2 OTG. Route virtual audio to four Playback b
 ## Install
 
 1. Connect the E2x2 OTG to the USB port you normally use.
-2. Download `ToppingEnhanced-win-x64.zip` from Releases and extract the entire ZIP.
+2. Download `ToppingEnhanced-win-x64.zip` from the [latest release](https://github.com/sekkamoyou/topping-enhanced/releases/latest) and extract the entire ZIP.
 3. Run `setup.cmd` from the extracted folder. For a new setup, select your mixer driver and approve the administrator prompt. If the mixer is already installed, choose the app-only update.
 4. If setup asks you to reconnect, use the same USB port. Open **TOPPING Enhanced Mixer** from Start.
 

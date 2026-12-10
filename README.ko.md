@@ -15,7 +15,7 @@ TOPPING E2x2 OTG용 Windows 믹서입니다. 가상 채널을 재생 버스 4개
 ## 설치
 
 1. E2x2 OTG를 평소 사용하는 USB 포트에 연결합니다.
-2. Releases에서 `ToppingEnhanced-win-x64.zip`을 내려받아 전체 압축을 풉니다.
+2. [최신 릴리스](https://github.com/sekkamoyou/topping-enhanced/releases/latest)에서 `ToppingEnhanced-win-x64.zip`을 내려받아 전체 압축을 풉니다.
 3. 압축을 푼 폴더에서 `setup.cmd`를 실행합니다. 처음 설치하는 경우 준비한 믹서 드라이버를 선택하고 관리자 권한 요청을 승인합니다. 이미 믹서가 설치돼 있으면 앱만 업데이트할 수 있습니다.
 4. 다시 연결하라는 안내가 나오면 같은 USB 포트에 연결합니다. 시작 메뉴에서 **TOPPING Enhanced Mixer**를 실행합니다.
 
