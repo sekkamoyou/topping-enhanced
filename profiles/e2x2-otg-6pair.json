@@ -1,0 +1,23 @@
+{
+  "name": "E2x2 OTG six stereo pairs",
+  "notes": [
+    "Virtual recording loopbacks start off until explicitly enabled.",
+    "Each virtual playback pair routes to DevOut 0/1 at 0 dB (Q8.24 0x01000000)."
+  ],
+  "sources": [
+    "Virt Out 1/2",
+    "Virt Out 3/4",
+    "Virt Out 5/6",
+    "Virt Out 7/8",
+    "Virt Out 9/10",
+    "Virt Out 11/12"
+  ],
+  "routes": [
+    { "fromPair": 0, "to": "monitor" },
+    { "fromPair": 1, "to": "monitor" },
+    { "fromPair": 2, "to": "monitor" },
+    { "fromPair": 3, "to": "monitor" },
+    { "fromPair": 4, "to": "monitor" },
+    { "fromPair": 5, "to": "monitor" }
+  ]
+}

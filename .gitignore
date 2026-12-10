@@ -1,0 +1,30 @@
+# Local captures, driver backups, and generated output
+_inspect/
+backups/
+build/
+dist/
+bin/
+obj/
+.vs/
+.vscode/
+TestResults/
+*.user
+*.suo
+
+# Driver and vendor files supplied by the user
+*.[sS][yY][sS]
+*.[mM][sS][iI]
+*.[cC][aA][bB]
+*.[cC][aA][tT]
+*.[iI][nN][fF]
+*.[rR][eE][gG]
+*.[dD][lL][lL]
+*.[eE][xX][eE]
+*.[tT][pP][wW][oO][rR][kK]
+
+.DS_Store
+Thumbs.db
+*.[fF][iI][gG]
+*.[bB][aA][kK]
+docs/design/
+docs/mockups/

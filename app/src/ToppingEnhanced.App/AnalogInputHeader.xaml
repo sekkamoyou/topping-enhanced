@@ -1,0 +1,17 @@
+<Grid x:Class="ToppingEnhanced.App.AnalogInputHeader" x:ClassModifier="internal"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      Height="28">
+    <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*" />
+        <ColumnDefinition Width="Auto" />
+    </Grid.ColumnDefinitions>
+    <Decorator x:Name="TitleHost" Margin="0,0,8,0" />
+    <StackPanel x:Name="Controls" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+        <Border x:Name="ChannelSelector" Style="{StaticResource HeaderSegmentTrack}" Margin="0,0,6,0" />
+        <ToggleButton x:Name="LinkButton" Content="LINK" Style="{StaticResource HeaderLinkPill}" />
+        <StackPanel x:Name="BadgesHost" Orientation="Horizontal" VerticalAlignment="Center" />
+        <Decorator x:Name="ReadingHost" Margin="10,0,0,0" />
+        <Decorator x:Name="MuteHost" />
+    </StackPanel>
+</Grid>

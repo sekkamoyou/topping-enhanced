@@ -1,0 +1,95 @@
+name: Windows CI and Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  TOPPING_LIVE_SMOKE: '0'
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check repository hygiene
+        shell: pwsh
+        run: |
+          $tracked = @(git -c core.quotePath=false ls-files)
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to list tracked files.' }
+          $forbidden = @($tracked | Where-Object {
+            $_ -match '\.(sys|msi|cab|cat|inf|reg|tpwork|fig|dll|exe|bak)$' -or
+            $_ -match '(^|/)(_inspect|backups|build|dist|bin|obj|\.vs|\.vscode|TestResults)(/|$)|^docs/(mockups|design)/'
+          })
+          if ($forbidden.Count) { throw "Forbidden tracked files:`n$($forbidden -join "`n")" }
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+      - name: Run offline unit tests
+        run: dotnet test app/ToppingEnhanced.sln -c Release --filter 'FullyQualifiedName!~LiveSmokeTests' -warnaserror
+      - name: Run offline Node tests
+        run: node --test
+      - name: Check Windows PowerShell script syntax
+        shell: powershell
+        run: |
+          Get-ChildItem -LiteralPath scripts -File -Filter *.ps1 | ForEach-Object {
+            $errors = $null
+            $tokens = $null
+            $source = [IO.File]::ReadAllText($_.FullName)
+            [System.Management.Automation.PSParser]::Tokenize($source, [ref]$errors) | Out-Null
+            if ($errors.Count) { throw "$($_.Name): $($errors | Out-String)" }
+            [System.Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count) { throw "$($_.Name): $($errors | Out-String)" }
+          }
+      - name: Build and smoke-test the package
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./scripts/package-release.ps1
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path dist/ToppingEnhanced-win-x64.zip).Path)
+          try {
+            $forbidden = @($zip.Entries | Where-Object FullName -Match '\.(sys|msi|cab|cat|inf|reg|tpwork|fig|dll|bak)$')
+            if ($forbidden.Count) { throw "Forbidden release entries: $($forbidden.FullName -join ', ')" }
+          } finally { $zip.Dispose() }
+      - name: Generate SHA-256 checksum
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $zip = Get-Item -LiteralPath dist/ToppingEnhanced-win-x64.zip
+          $hash = (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($zip.Name)" | Set-Content -LiteralPath dist/SHA256SUMS.txt -Encoding ascii
+      - name: Upload release package
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: |
+            dist/ToppingEnhanced-win-x64.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: windows
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: dist
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$env:GITHUB_REF_NAME" dist/ToppingEnhanced-win-x64.zip dist/SHA256SUMS.txt --verify-tag --generate-notes
