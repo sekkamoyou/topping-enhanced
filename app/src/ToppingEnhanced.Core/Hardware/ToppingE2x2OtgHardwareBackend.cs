@@ -12,6 +12,8 @@ public sealed class ToppingE2x2OtgHardwareBackend : IHardwareControlBackend
     private readonly Task reader;
     private readonly bool readOnly;
     private readonly HardwareStateStore? stateStore;
+    private readonly TimeProvider clock;
+    private static readonly TimeSpan MeterLifetime = TimeSpan.FromMilliseconds(500);
     private static readonly HardwareWorkspace EmptyWorkspace = new("", [], [], [], new Dictionary<ushort, int>());
     private readonly Dictionary<ushort, int> observed = new();
     private readonly Dictionary<ushort, (int Level, long ReceivedAt)> meters = new();
@@ -26,11 +28,16 @@ public sealed class ToppingE2x2OtgHardwareBackend : IHardwareControlBackend
 
     public ToppingE2x2OtgHardwareBackend(IHidTransport hid, IHardwareDriver driver, bool readOnly = false,
         HardwareStateStore? stateStore = null)
+        : this(hid, driver, TimeProvider.System, readOnly, stateStore) { }
+
+    internal ToppingE2x2OtgHardwareBackend(IHidTransport hid, IHardwareDriver driver, TimeProvider clock,
+        bool readOnly = false, HardwareStateStore? stateStore = null)
     {
         this.hid = hid;
         this.driver = driver;
         this.readOnly = readOnly;
         this.stateStore = stateStore;
+        this.clock = clock;
         driverState = driver.Read();
         scalarFallback = stateStore?.Merge(driverState.InstanceId, EmptyWorkspace, prune: false) ?? EmptyWorkspace;
         // No connect/handshake packet. Opening the shared input pipe is enough to observe traffic.
@@ -43,8 +50,8 @@ public sealed class ToppingE2x2OtgHardwareBackend : IHardwareControlBackend
         {
             var values = workspace is null ? new Dictionary<ushort, int>(scalarFallback.Values) : new(workspace.Values);
             foreach (var entry in observed) values[entry.Key] = entry.Value;
-            long cutoff = Environment.TickCount64 - 500;
-            var recentMeters = meters.Where(entry => entry.Value.ReceivedAt >= cutoff)
+            long now = clock.GetTimestamp();
+            var recentMeters = meters.Where(entry => clock.GetElapsedTime(entry.Value.ReceivedAt, now) <= MeterLifetime)
                 .ToDictionary(entry => entry.Key, entry => entry.Value.Level);
             return new(hid.DevicePath, connected, armed, driverState, workspace, values, recentMeters)
             {
@@ -373,7 +380,7 @@ public sealed class ToppingE2x2OtgHardwareBackend : IHardwareControlBackend
                 if (!TryDecode(buffer.AsSpan(0, length), out var message)) continue;
                 lock (gate)
                 {
-                    if (IsMeter(message.Selector)) meters[message.Selector] = (MeterDb(message.Value), Environment.TickCount64);
+                    if (IsMeter(message.Selector)) meters[message.Selector] = (MeterDb(message.Value), clock.GetTimestamp());
                     else if (IsStateFeedback(message))
                         observed[message.Selector] = message.Value;
                 }

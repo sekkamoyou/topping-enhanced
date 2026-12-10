@@ -241,15 +241,16 @@ public sealed class HardwareTests
         Assert.False(TryDecode(new byte[17], out _));
         Assert.False(TryDecode(report.AsSpan(0, 16), out _));
         var hid = new MockHidTransport();
-        await using var backend = new ToppingE2x2OtgHardwareBackend(hid, new MockHardwareDriver());
+        await using var backend = new ToppingE2x2OtgHardwareBackend(hid, new MockHardwareDriver(), new FrozenClock());
         hid.QueueReport(new byte[17]);
         hid.QueueReport(Encode(new(0x2102, 32)));
         hid.QueueReport(Encode(new(MonitorBlend, 55)));
         hid.QueueReport(report);
         await WaitFor(() => backend.Read().Meters.ContainsKey(0x4701));
-        Assert.Equal(-53, backend.Read().Meters[PlaybackMeter(3, 0)]);
-        Assert.Equal(55, backend.Read().Values[MonitorBlend]);
-        Assert.False(backend.Read().Values.ContainsKey(0x2102));
+        var snapshot = backend.Read();
+        Assert.Equal(-53, snapshot.Meters[PlaybackMeter(3, 0)]);
+        Assert.Equal(55, snapshot.Values[MonitorBlend]);
+        Assert.False(snapshot.Values.ContainsKey(0x2102));
         Assert.Empty(hid.Writes);
         backend.Import(Workspace());
         backend.Arm(true);
@@ -527,8 +528,14 @@ public sealed class HardwareTests
 
     private static async Task WaitFor(Func<bool> condition)
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-        while (!condition()) await Task.Delay(1, deadline.Token);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        while (!condition()) await Task.Delay(10, deadline.Token).ConfigureAwait(false);
+    }
+
+    private sealed class FrozenClock : TimeProvider
+    {
+        // A busy runner can delay the test past the meter's real-time expiry.
+        public override long GetTimestamp() => 0;
     }
 
     private sealed class BlockingTransport(MockHidTransport inner) : IHidTransport

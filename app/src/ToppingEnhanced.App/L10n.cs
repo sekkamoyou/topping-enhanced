@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Windows;
 
 namespace ToppingEnhanced.App;
@@ -36,8 +37,12 @@ internal static class L10n
         language = resolved;
     }
 
-    private static ResourceDictionary Load(string language) =>
-        new() { Source = new Uri($"/ToppingEnhanced.App;component/Strings.{language}.xaml", UriKind.Relative) };
+    private static ResourceDictionary Load(string language)
+    {
+        // Register WPF pack resources even when no Application instance has been created.
+        RuntimeHelpers.RunClassConstructor(typeof(Application).TypeHandle);
+        return new() { Source = new Uri($"/ToppingEnhanced.App;component/Strings.{language}.xaml", UriKind.Relative) };
+    }
 
     public static string Text(string key)
     {

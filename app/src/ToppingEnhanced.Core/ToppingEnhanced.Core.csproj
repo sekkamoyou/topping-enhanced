@@ -5,4 +5,5 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
+  <ItemGroup><InternalsVisibleTo Include="ToppingEnhanced.Core.Tests" /></ItemGroup>
 </Project>
