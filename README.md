@@ -2,7 +2,7 @@
 
 # TOPPING Enhanced Mixer
 
-A Windows mixer for the TOPPING E2x2 OTG. Route virtual audio to four Playback buses, reserve a bus for a DAW such as Cantabile, or adjust Mix A–D and the interface's hardware loopbacks from the same window.
+A Windows mixer for the TOPPING E2x2 OTG. Route virtual audio to four Playback buses, reserve a bus for a DAW, or adjust Mix A–D and the interface's hardware loopbacks from the same window.
 
 ![Four Playback buses above the I/O Setup tab](docs/screenshots/main-en.png)
 
@@ -64,4 +64,4 @@ Run `launch-mixer.cmd` without flags to use a connected interface. Packaging run
 
 ## License
 
-The app, scripts and docs are licensed under [GNU GPL version 3](LICENSE). This is an independent project with no affiliation with TOPPING, Thesycon or Cantabile. Obtain vendor software under its own terms. The matching source for each release is available from the same GitHub release tag.
+The app, scripts and docs are licensed under [GNU GPL version 3](LICENSE). This is an independent project with no affiliation with TOPPING or Thesycon. Obtain vendor software under its own terms. The matching source for each release is available from the same GitHub release tag.

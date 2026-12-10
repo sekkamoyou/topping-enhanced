@@ -234,7 +234,7 @@ public sealed class EndpointRenameTests
     {
         var bus = EndpointKey.Bus(3);
         var loopback = EndpointKey.Loopback(0);
-        var config = ChannelConfiguration.Default().WithLocalName(bus, "Cantabile 마이크")
+        var config = ChannelConfiguration.Default().WithLocalName(bus, "DAW 마이크")
             .WithLocalName(EndpointKey.Analog, "Studio Mic")
             .WithLocalName(EndpointKey.Mobile, "Mobile Feed")
             .WithLocalName(loopback, "Processed Mic").WithLocalName(EndpointKey.VirtualCapture(0), "System Capture")
@@ -242,8 +242,8 @@ public sealed class EndpointRenameTests
         var restored = System.Text.Json.JsonSerializer.Deserialize<ChannelConfiguration>(
             System.Text.Json.JsonSerializer.Serialize(config))!;
         restored.Validate();
-        Assert.Equal("Cantabile 마이크", restored.Playback.BusSettings(3).Alias);
-        Assert.Equal("Cantabile 마이크", restored.EndpointName(EndpointKey.HardwareSource(10)!.Value));
+        Assert.Equal("DAW 마이크", restored.Playback.BusSettings(3).Alias);
+        Assert.Equal("DAW 마이크", restored.EndpointName(EndpointKey.HardwareSource(10)!.Value));
         Assert.Equal("Studio Mic", restored.EndpointName(EndpointKey.HardwareSource(5)!.Value));
         Assert.Equal("Mobile Feed", restored.EndpointName(EndpointKey.HardwareSource(2)!.Value));
         Assert.Equal("Processed Mic", restored.EndpointName(EndpointKey.DeviceInput(4)));

@@ -181,14 +181,15 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
 
         var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         Put(nav, right, 2);
+        const double lockGap = 12;
         protection = new ToggleButton
         {
             Style = (Style)window.FindResource("ProtectionSwitch"),
-            Margin = new Thickness(0, 0, 10, 0)
+            Margin = new Thickness(0, 0, lockGap, 0)
         };
 
         right.Children.Add(DriverPicker(L10n.Text("SampleRate"), HardwareField.SampleRate, d => d.SampleRates, d => d.SampleRate, n => $"{n:N0} Hz", 16));
-        right.Children.Add(DriverPicker(L10n.Text("AsioBuffer"), HardwareField.BufferSize, d => d.BufferSizes, d => d.BufferSize, n => L10n.Format("SampleCount", n), 14));
+        right.Children.Add(DriverPicker(L10n.Text("AsioBuffer"), HardwareField.BufferSize, d => d.BufferSizes, d => d.BufferSize, n => L10n.Format("SampleCount", n), lockGap));
         right.Children.Add(protection);
         var collapseFace = new StackPanel { Orientation = Orientation.Horizontal };
         collapseText = Text("", 12);

@@ -79,7 +79,7 @@ public sealed class PlaybackRoutingTests
     public void IsolatedAndAliasedBusesRoundTripAndParkingWorksWhenAllAreLocked()
     {
         var start = PlaybackState.Starter();
-        var renamed = start.SetAlias(3, "Cantabile 마이크");
+        var renamed = start.SetAlias(3, "DAW 마이크");
         using var backend = new MockMixerBackend();
         new PlaybackRouting(backend).ApplyChanges(start, renamed);
         Assert.Equal(0, backend.RouteWriteCount);
@@ -89,7 +89,7 @@ public sealed class PlaybackRoutingTests
         var restored = System.Text.Json.JsonSerializer.Deserialize<ChannelConfiguration>(json)!;
         restored.Validate();
         Assert.True(restored.Playback.IsDaw(3));
-        Assert.Equal("Cantabile 마이크", restored.Playback.BusSettings(3).Alias);
+        Assert.Equal("DAW 마이크", restored.Playback.BusSettings(3).Alias);
         Assert.Equal(-1, restored.Playback.VirtualDestination(0));
     }
 

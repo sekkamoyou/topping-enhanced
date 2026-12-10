@@ -2,7 +2,7 @@
 
 # TOPPING Enhanced Mixer
 
-TOPPING E2x2 OTG용 Windows 믹서입니다. 가상 채널을 재생 버스 4개에 나눠 보내거나 버스 하나를 Cantabile 같은 DAW 전용으로 쓸 수 있습니다. 장치의 Mix A–D와 하드웨어 루프백도 같은 창에서 조절합니다.
+TOPPING E2x2 OTG용 Windows 믹서입니다. 가상 채널을 재생 버스 4개에 나눠 보내거나 버스 하나를 DAW 전용으로 쓸 수 있습니다. 장치의 Mix A–D와 하드웨어 루프백도 같은 창에서 조절합니다.
 
 ![재생 버스 4개와 입출력 설정 탭](docs/screenshots/main-ko.png)
 
@@ -64,4 +64,4 @@ node --test
 
 ## 라이선스
 
-앱, 스크립트, 문서에는 [GNU GPL 버전 3](LICENSE)이 적용됩니다. TOPPING, Thesycon, Cantabile과 관련 없는 독립 프로젝트입니다. 업체 소프트웨어는 해당 배포 조건에 따라 직접 준비해 사용하세요. 각 배포판의 소스는 GitHub Releases의 같은 태그에서 받을 수 있습니다.
+앱, 스크립트, 문서에는 [GNU GPL 버전 3](LICENSE)이 적용됩니다. TOPPING, Thesycon과 관련 없는 독립 프로젝트입니다. 업체 소프트웨어는 해당 배포 조건에 따라 직접 준비해 사용하세요. 각 배포판의 소스는 GitHub Releases의 같은 태그에서 받을 수 있습니다.

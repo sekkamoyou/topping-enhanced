@@ -726,8 +726,8 @@ public sealed class HardwareWorkspaceDisplayTests
         var pickers = groups.Select(group => Assert.Single(group.Children.OfType<ComboBox>())).ToArray();
         Assert.Equal(2, pickers.Length);
         Assert.Equal(16, Bounds(groups[1], tray).Left - Bounds(pickers[0], tray).Right);
-        Assert.Equal(14, Bounds(protection, tray).Left - Bounds(pickers[1], tray).Right);
-        Assert.Equal(10, Bounds(collapse, tray).Left - Bounds(protection, tray).Right);
+        Assert.Equal(12, Bounds(protection, tray).Left - Bounds(pickers[1], tray).Right);
+        Assert.Equal(12, Bounds(collapse, tray).Left - Bounds(protection, tray).Right);
         Assert.Equal(28, protection.ActualHeight);
         Assert.Equal(28, collapse.ActualHeight);
 

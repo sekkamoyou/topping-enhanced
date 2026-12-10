@@ -163,7 +163,7 @@ internal static class InteractivePreview
                     break;
                 case "loopback-alias":
                     window.QaEnableDaw();
-                    await window.QaRenameEndpoint(EndpointKey.Bus(3), language == "ko" ? "Cantabile 마이크" : "Cantabile Mic");
+                    await window.QaRenameEndpoint(EndpointKey.Bus(3), language == "ko" ? "DAW 마이크" : "DAW Mic");
                     window.SelectHardwareTab(2);
                     break;
                 case "maximized-io":
