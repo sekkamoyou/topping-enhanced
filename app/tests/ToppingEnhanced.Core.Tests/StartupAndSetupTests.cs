@@ -806,6 +806,8 @@ public sealed class StartupAndSetupTests
             UseShellExecute = false,
             CreateNoWindow = true
         };
+        // Let Windows PowerShell discover its own modules when dotnet runs under PowerShell 7.
+        start.Environment.Remove("PSModulePath");
         foreach (string arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass" }.Concat(arguments))
             start.ArgumentList.Add(arg);
         using var process = Process.Start(start)!;
