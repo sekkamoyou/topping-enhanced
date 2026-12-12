@@ -5,6 +5,8 @@ public static class VirtualChannels
     public const int DefaultVirtualPairs = 6;
     public const int MinVirtualPairs = 1;
     public const int MaxVirtualPairs = 12;
+    public const int StreamMixFirstOutput = MaxVirtualPairs * 2;
+    public const int StreamMixCaptureProfile = 5 + MaxVirtualPairs + 1;
 
     public static bool ValidCount(int count) => count is >= MinVirtualPairs and <= MaxVirtualPairs;
 
@@ -23,4 +25,7 @@ public static class VirtualChannels
         if (inputs < 2 || outputs < 2) throw new IOException("No provisioned stereo virtual channels were found.");
         return Math.Clamp(Math.Min(inputs, outputs) / 2, MinVirtualPairs, MaxVirtualPairs);
     }
+
+    public static bool HasStreamMix(int inputs, int outputs) =>
+        inputs == StreamMixFirstOutput && outputs == StreamMixFirstOutput + 2;
 }

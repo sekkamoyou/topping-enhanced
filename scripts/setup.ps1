@@ -5,6 +5,7 @@ param(
     [string]$DriverPath,
     [switch]$DriverStage,
     [switch]$Reinstall,
+    [switch]$RestoreLegacyPool,
     [string]$BackupRoot,
     [ValidateSet('auto', 'en', 'ko')][string]$Lang = 'auto',
     [string]$LegacyBackupRoot,
@@ -14,6 +15,23 @@ param(
 $explicitVirtualPairs = $PSBoundParameters.ContainsKey('VirtualPairs')
 . (Join-Path $PSScriptRoot 'deployment.ps1') -PreferredLanguage $Lang -VirtualPairs $VirtualPairs
 $legacy = if ($LegacyBackupRoot) { [IO.Path]::GetFullPath($LegacyBackupRoot) } else { Join-Path $ProjectRoot 'backups' }
+if ($RestoreLegacyPool) {
+    if ($CheckOnly -or $DriverPath -or $DriverStage -or $Reinstall -or $explicitVirtualPairs) {
+        throw (Get-SetupText LegacyPoolOptions)
+    }
+    Assert-Admin
+    Assert-AppStopped -AllInstances
+    $recoveryRoot = if ($BackupRoot) { [IO.Path]::GetFullPath($BackupRoot) } else { Get-ActiveBackupRoot $Backups $legacy }
+    if (-not $recoveryRoot) { throw (Get-SetupText NoActiveBackup) }
+    if (-not (Confirm-Choice (Get-SetupText ConfirmLegacyPool))) { return }
+    $result = Set-InstalledVirtualPairs -Pairs 12 -RestoreLegacyPool -BackupRoot $recoveryRoot
+    if ($result -like 'RestartRequired*') {
+        Write-E2x2RestartPending $result
+        Write-Host (Get-SetupText LegacyPoolRetryCommand)
+    } else { Write-Host (Get-SetupText LegacyPoolRestored) }
+    return
+}
+
 $runtime = Test-DesktopRuntime
 if (-not $runtime) {
     Write-Host (Get-SetupText RuntimeNeeded)
@@ -30,6 +48,9 @@ if ($status.Device) {
     if ($status.Driver) { Write-Host "ToppingProUsbAudio.sys: $($status.Driver.Version)" }
     if ($status.Diagnostic) { Write-Host $status.Diagnostic }
     Write-Host (Get-SetupText EndpointCounts @($status.Endpoints.Playback; $status.Endpoints.Recording))
+    if ($status.ProvisionedEndpoints) {
+        Write-Host (Get-SetupText ProvisionedEndpointCounts @($status.ProvisionedEndpoints.Playback; $status.ProvisionedEndpoints.Recording))
+    }
 } else { Write-Host (Get-SetupText ConnectDevice) }
 
 if ($CheckOnly) {
@@ -45,7 +66,13 @@ if ($CheckOnly) {
     $action = if ($status.Ready -and -not $Reinstall) { (Get-SetupText AppOnlyAvailable) } else { (Get-SetupText DriverInstallPath) }
     $active = Get-ActiveBackupRoot $Backups $legacy
     Write-Host (Get-SetupText SetupCheckOnly @($action; (Format-SetupAvailability $runtime); (Format-SetupAvailability ([bool]$active))))
-    Write-Host (Get-SetupText VirtualPairTarget @($VirtualPairs))
+    Write-Host (Get-SetupText VirtualPairTarget @($VirtualPairs; ($VirtualPairs + [int]($VirtualPairs -eq 12))))
+    if ($status.Ready) {
+        $key = if ($status.StreamMixAvailable) { 'StreamMixProvisioned' }
+            elseif ($status.ProvisionedEndpoints.StreamMixAvailable) { 'StreamMixAwaitingPins' }
+            else { 'StreamMixNotProvisioned' }
+        Write-Host (Get-SetupText $key)
+    }
     return
 }
 

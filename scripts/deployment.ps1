@@ -18,6 +18,7 @@ $InstalledScripts = 'setup.ps1', 'uninstall.ps1', 'deployment.ps1', 'rollback.ps
 $PowerShellExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $RuntimeUrl = 'https://dotnet.microsoft.com/en-us/download/dotnet/9.0'
 $MediaRoot = 'SYSTEM\CurrentControlSet\Control\MediaCategories'
+$AudioInterfaceClass = '{6994ad04-93ef-11d0-a3cc-00a0c9223196}'
 
 function Test-Admin {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -104,16 +105,115 @@ function Get-ToppingDriver($Device) {
     return [pscustomobject]@{ Path=$binary; Version=(Get-BinaryVersion $binary) }
 }
 
-function Get-E2x2EndpointCounts {
-    # Read the PnP parent so user-edited Windows sound-device names do not affect detection.
+function Get-E2x2KsInstances([string]$InstanceId) {
+    $null = Get-InstanceKey $InstanceId
+    foreach ($candidate in (Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue)) {
+        if ($candidate.Status -ne 'OK' -or $candidate.InstanceId -notmatch '^TUSBAUDIO_ENUM\\VID_152A&PID_8756&KS\\[A-Z0-9&_-]+$') { continue }
+        $parent = Get-PnpDeviceProperty -InstanceId $candidate.InstanceId -KeyName DEVPKEY_Device_Parent -ErrorAction SilentlyContinue
+        if ($parent.InstanceId -eq $candidate.InstanceId -and $parent.Data -eq $InstanceId) { $candidate.InstanceId }
+    }
+}
+
+function Get-E2x2EndpointCounts([string[]]$KsInstances) {
     $count = @{ Playback=0; Recording=0 }
-    foreach ($endpoint in (Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue)) {
-        if ($endpoint.Status -ne 'OK' -or $endpoint.InstanceId -notmatch '^SWD\\MMDEVAPI\\\{0\.0\.([01])\.') { continue }
-        $side = if ($Matches[1] -eq '0') { 'Playback' } else { 'Recording' }
-        $parent = Get-PnpDeviceProperty -InstanceId $endpoint.InstanceId -KeyName DEVPKEY_Device_Parent -ErrorAction SilentlyContinue
-        if ($parent.InstanceId -eq $endpoint.InstanceId -and $parent.Data -like 'TUSBAUDIO_ENUM\VID_152A&PID_8756&KS\*') { $count[$side]++ }
+    if (-not $KsInstances.Count) { return $count }
+    $ids = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue |
+        Where-Object InstanceId -Match '^SWD\\MMDEVAPI\\\{0\.0\.[01]\.' | ForEach-Object InstanceId)
+    foreach ($id in $ids) {
+        $parent = Get-PnpDeviceProperty -InstanceId $id -KeyName DEVPKEY_Device_Parent -ErrorAction SilentlyContinue
+        if ($parent.InstanceId -eq $id -and $parent.Data -in $KsInstances -and $id -match '^SWD\\MMDEVAPI\\\{0\.0\.([01])\.') {
+            $side = if ($Matches[1] -eq '0') { 'Playback' } else { 'Recording' }
+            $count[$side]++
+        }
     }
     return $count
+}
+
+function ConvertFrom-E2x2PinPaths([string[]]$Lines, [string[]]$KsInstances) {
+    $profiles = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($instance in $KsInstances) {
+        $prefix = [regex]::Escape('\\?\' + $instance.Replace('\', '#') + '#' + $AudioInterfaceClass + '\pcm_')
+        foreach ($line in $Lines) {
+            if ($line -notmatch $prefix) { continue }
+            if ($line -notmatch ($prefix + '(out|in)_\d+_([cv])_(\d{1,2})_sd([1-9]\d?)_\d+\s*$')) { return }
+            $folder, $stock = if ($Matches[1] -eq 'out') { 'plb', 4 } else { 'rec', 5 }
+            $virtual = $Matches[2] -eq 'v'
+            $index = [int]$Matches[3]
+            $profile = [int]$Matches[4]
+            $first = if ($virtual) { 2 * ($profile - $stock - 1) } else { 2 * ($profile - 1) }
+            if ($virtual -ne ($profile -gt $stock) -or $index -ne $first) { return }
+            $null = $profiles.Add("$folder/sd$profile")
+        }
+    }
+    $profiles
+}
+
+function Get-E2x2LivePinProfiles([string[]]$KsInstances) {
+    if (-not $KsInstances.Count) { return }
+    # KS pin interfaces stay enabled when their Windows MMDevice endpoints are hidden.
+    $pnputil = Join-Path ([Environment]::SystemDirectory) 'pnputil.exe'
+    $lines = @(& $pnputil /enum-interfaces /enabled /class $AudioInterfaceClass)
+    if ($LASTEXITCODE -eq 0) { ConvertFrom-E2x2PinPaths $lines $KsInstances }
+}
+
+function Test-E2x2LivePinLayout([string[]]$Profiles, [int]$Playback, [int]$Recording) {
+    if ($Profiles.Count -ne ($Playback + $Recording)) { return $false }
+    foreach ($i in 1..$Playback) { if ("plb/sd$i" -notin $Profiles) { return $false } }
+    foreach ($i in 1..$Recording) { if ("rec/sd$i" -notin $Profiles) { return $false } }
+    return $true
+}
+
+function Get-VirtualPoolLayout([int]$Playback, [int]$Recording) {
+    $pairs = $Playback - 4
+    if ($pairs -lt 1 -or $pairs -gt 12) { return }
+    $streamMix = $pairs -eq 12 -and $Recording -eq 18
+    if ($Recording -ne (5 + $pairs) -and -not $streamMix) { return }
+    [pscustomobject]@{ VirtualPairs=$pairs; StreamMixAvailable=$streamMix; Playback=$Playback; Recording=$Recording }
+}
+
+function Get-InstalledVirtualPoolLayout([string]$InstanceId) {
+    $config = (Get-InstanceKey $InstanceId) + '\Device Parameters\Config'
+    $sound = "$config\SoundDeviceProfiles"
+    $counts = @{}
+    foreach ($side in 'plb','rec') {
+        $profiles = @(Get-ChildItem -LiteralPath "$sound\$side" -ErrorAction SilentlyContinue | ForEach-Object PSChildName)
+        for ($i=1; $i -le $profiles.Count; $i++) {
+            if ("sd$i" -notin $profiles) { return }
+        }
+        $counts[$side] = $profiles.Count
+    }
+    $layout = Get-VirtualPoolLayout $counts.plb $counts.rec
+    if (-not $layout) { return }
+
+    $formats = @(Get-ChildItem -LiteralPath $config -ErrorAction SilentlyContinue | ForEach-Object PSChildName)
+    foreach ($side in 'plb','rec') {
+        $direction, $stock = if ($side -eq 'plb') { 'Out', 4 } else { 'In', 5 }
+        $profileName = "te_e2x2_vc_$($direction.ToLowerInvariant())"
+        $formatKeys = @($formats | Where-Object { $_ -match "^StreamFormat$($direction)_[0-9]+$" })
+        if (-not $formatKeys.Count) { return }
+        foreach ($format in $formatKeys) {
+            if ((Get-ItemPropertyValue -LiteralPath "$config\$format" -Name DefaultVirtualChannelProfile -ErrorAction SilentlyContinue) -ne $profileName) { return }
+        }
+        $channels = @(Get-ChildItem -LiteralPath "$config\VirtualChannelProfiles\$profileName" -ErrorAction SilentlyContinue | ForEach-Object PSChildName)
+        if ($channels.Count -ne (2 * ($counts[$side] - $stock))) { return }
+        for ($i=0; $i -lt $channels.Count; $i++) {
+            if (('Vchan_{0:00}' -f $i) -notin $channels) { return }
+        }
+        for ($i=1; $i -le $counts[$side]; $i++) {
+            $profile = "$sound\$side\sd$i"
+            $virtual = $i -gt $stock
+            $first = if ($virtual) { 2 * ($i - $stock - 1) } else { 2 * ($i - 1) }
+            if ($virtual -and (Get-ItemPropertyValue -LiteralPath $profile -Name PinNameGuid -ErrorAction SilentlyContinue) -ne (Get-MediaId $side ($first / 2))) { return }
+            $locations = @(Get-ChildItem -LiteralPath $profile -ErrorAction SilentlyContinue | ForEach-Object PSChildName)
+            if ($locations.Count -ne 2 -or 'Loc_00' -notin $locations -or 'Loc_01' -notin $locations) { return }
+            for ($lane=0; $lane -lt 2; $lane++) {
+                $location = Get-ItemProperty -LiteralPath "$profile\Loc_0$lane" -ErrorAction SilentlyContinue
+                if ($location.ChannelIndex -ne ($first + $lane) -or
+                    ($virtual -and $location.Virtual -ne 1) -or (-not $virtual -and $location.Virtual)) { return }
+            }
+        }
+    }
+    return $layout
 }
 
 function Get-SetupStatus {
@@ -125,12 +225,20 @@ function Get-SetupStatus {
         catch { $diagnostic = $_.Exception.Message }
     }
     $service = Get-Service -Name $FilterName -ErrorAction SilentlyContinue
-    $endpoints = if ($device) { Get-E2x2EndpointCounts } else { @{ Playback=0; Recording=0 } }
-    $pairs = if ($endpoints.Playback - 4 -eq $endpoints.Recording - 5) { $endpoints.Playback - 4 } else { 0 }
+    $ks = if ($device) { @(Get-E2x2KsInstances $device.InstanceId) }
+    $endpoints = Get-E2x2EndpointCounts $ks
+    $layout = if ($driver) { Get-InstalledVirtualPoolLayout $device.InstanceId }
+    $filterPresent = $null -ne $layout -and (@(Get-Filters (Get-InstanceKey $device.InstanceId)) -contains $FilterName)
+    $pins = @(Get-E2x2LivePinProfiles $ks)
+    $live = $null -ne $layout -and (Test-E2x2LivePinLayout $pins $layout.Playback $layout.Recording)
     return [pscustomobject]@{
         Device=$device; Driver=$driver; Endpoints=$endpoints; Diagnostic=$diagnostic
-        VirtualPairs=$pairs
-        Ready=($null -ne $driver -and $service.Status -eq 'Running' -and $pairs -ge 1 -and $pairs -le 12)
+        ProvisionedEndpoints=$layout
+        LivePinCounts=@{ Playback=@($pins -like 'plb/*').Count; Recording=@($pins -like 'rec/*').Count }
+        LiveTopologyMatches=$live
+        VirtualPairs=[int]$layout.VirtualPairs
+        StreamMixAvailable=($live -and $layout.StreamMixAvailable)
+        Ready=($filterPresent -and $service.Status -eq 'Running')
     }
 }
 
@@ -206,32 +314,38 @@ function Resolve-MixerBinary([string]$Path, [string]$Version, [string]$Extractio
     }
 }
 
-function Wait-E2x2Endpoints([int]$Playback, [int]$Recording) {
-    $deadline = [DateTime]::UtcNow.AddSeconds(40)
+function Wait-E2x2Endpoints([string]$InstanceId, [int]$Playback, [int]$Recording, [int]$TimeoutSeconds = 40) {
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     do {
-        $counts = Get-E2x2EndpointCounts
-        if ($counts.Playback -eq $Playback -and $counts.Recording -eq $Recording) { return }
+        $pins = @(Get-E2x2LivePinProfiles @(Get-E2x2KsInstances $InstanceId))
+        if (Test-E2x2LivePinLayout $pins $Playback $Recording) { return }
+        if ([DateTime]::UtcNow -ge $deadline) { break }
         Start-Sleep -Seconds 2
     } while ([DateTime]::UtcNow -lt $deadline)
-    throw (Get-SetupText EndpointCheckFailed @($counts.Playback; $Playback; $counts.Recording; $Recording))
+    throw (Get-SetupText EndpointCheckFailed @(@($pins -like 'plb/*').Count; $Playback; @($pins -like 'rec/*').Count; $Recording))
 }
 
-function Restart-E2x2([string]$InstanceId) {
-    $null = Get-InstanceKey $InstanceId
-    & pnputil.exe /restart-device $InstanceId | Out-Host
-    $code = $LASTEXITCODE
-    if ($code -eq 0) { return }
-    if ($code -ne 3010) { throw (Get-SetupText PnpRestartFailed @($code)) }
-    Write-Host (Get-SetupText ReconnectSamePort)
-    $deadline = [DateTime]::UtcNow.AddMinutes(3)
-    $removed = $false
-    do {
-        $device = Get-E2x2Device
-        if (-not $device -or $device.InstanceId -ne $InstanceId -or $device.Status -ne 'OK') { $removed = $true }
-        elseif ($removed) { return }
-        Start-Sleep -Milliseconds 750
-    } while ([DateTime]::UtcNow -lt $deadline)
-    throw (Get-SetupText ReconnectTimeout)
+function Test-E2x2CurrentPins([string]$InstanceId, [int]$Playback, [int]$Recording) {
+    $pins = @(Get-E2x2LivePinProfiles @(Get-E2x2KsInstances $InstanceId))
+    Test-E2x2LivePinLayout $pins $Playback $Recording
+}
+
+function Write-E2x2RestartPending([string]$Result) {
+    if ($Result -match '^RestartRequired\|(.+)$') { Write-Warning (Get-SetupText RestartBlocked @($Matches[1])) }
+    else { Write-Warning (Get-SetupText RestartPending) }
+}
+
+function Restart-E2x2([string]$InstanceId, [int]$Playback, [int]$Recording, $Receipt, [string]$ReceiptPath) {
+    while (-not (Test-E2x2CurrentPins $InstanceId $Playback $Recording)) {
+        $result = Invoke-VirtualResizeRestart $InstanceId
+        if ($Receipt) {
+            $Receipt | Add-Member -NotePropertyName restartPending -NotePropertyValue ($result -ne 'Applied') -Force
+            Save-Receipt $ReceiptPath $Receipt
+        }
+        if ($result -eq 'Applied') { return }
+        Write-E2x2RestartPending $result
+        if (-not (Confirm-Choice (Get-SetupText ConfirmRestartRetry))) { throw (Get-SetupText RestartRetryDeferred) }
+    }
 }
 
 function Enter-DeploymentLock {
@@ -324,7 +438,8 @@ function New-ChannelPlan([string]$InstanceId, [ValidateRange(1,12)][int]$Pairs =
 }
 
 # Pure schema used by both initial provisioning and in-place resizing.
-function New-VirtualProfilePlan([string]$InstanceId, [ValidateRange(1,12)][int]$Pairs = $VirtualPairs) {
+function New-VirtualProfilePlan([string]$InstanceId, [ValidateRange(1,12)][int]$Pairs = $VirtualPairs,
+    [switch]$LegacySymmetric) {
     $null = Get-InstanceKey $InstanceId
     $parameters = "SYSTEM\CurrentControlSet\Enum\$InstanceId\Device Parameters"
     $plugin = "$parameters\Plugin"
@@ -336,12 +451,15 @@ function New-VirtualProfilePlan([string]$InstanceId, [ValidateRange(1,12)][int]$
         CheckConflicts=$false
     }
 
+    $streamMix = $Pairs -eq 12 -and -not $LegacySymmetric
     foreach ($side in 'plb','rec') {
         $direction, $stock = if ($side -eq 'plb') { 'Out', 4 } else { 'In', 5 }
         $profileKey = "$parameters\Config\VirtualChannelProfiles\te_e2x2_vc_$($direction.ToLowerInvariant())"
-        for ($pair=0; $pair -lt $Pairs; $pair++) {
+        $pairCount = $Pairs + [int]($streamMix -and $side -eq 'rec')
+        for ($pair=0; $pair -lt $pairCount; $pair++) {
             $first = 2 * $pair
-            $name = "Virt $direction $($first+1)/$($first+2)"
+            $reserved = $pair -eq $Pairs
+            $name = if ($reserved) { 'Stream Mix' } else { "Virt $direction $($first+1)/$($first+2)" }
             $device = "$sound\$side\sd$($stock+$pair+1)"
             $id = Get-MediaId $side $pair
             $category = "$MediaRoot\$id"
@@ -361,7 +479,7 @@ function New-VirtualProfilePlan([string]$InstanceId, [ValidateRange(1,12)][int]$
                 Add-PlannedTree $plan $vchan
                 $location = "$device\Loc_0$channel"
                 Add-PlannedValue $plan $vchan ChannelName String "$name $letter"
-                Add-PlannedValue $plan $vchan ExposeToAsio DWord 1
+                Add-PlannedValue $plan $vchan ExposeToAsio DWord ([int](-not $reserved))
                 Add-PlannedValue $plan $vchan Hidden DWord 0
                 Add-PlannedValue $plan $location ChannelIndex DWord $index
                 Add-PlannedValue $plan $location Virtual DWord 1
@@ -373,9 +491,10 @@ function New-VirtualProfilePlan([string]$InstanceId, [ValidateRange(1,12)][int]$
         Add-PlannedValue $plan $plugin $name Binary ([BitConverter]::GetBytes([uint32]1))
     }
     $unity = [uint32]0x01000000
+    $captureChannels = 2 * ($Pairs + [int]$streamMix)
     for ($input=0; $input -lt 2*$Pairs; $input++) {
         foreach ($group in 'VirtOut', 'DevOut') {
-            $outputs = if ($group -eq 'VirtOut') { 2*$Pairs } else { 8 }
+            $outputs = if ($group -eq 'VirtOut') { $captureChannels } else { 8 }
             for ($output=0; $output -lt $outputs; $output++) {
                 # Set even the direct-loopback diagonal to zero so it starts off.
                 $weight = if ($group -eq 'DevOut' -and ($input % 2) -eq $output) { $unity }
@@ -439,8 +558,8 @@ function Invoke-MixerDeploy([string]$Source, [string]$BackupRoot, [switch]$Reins
             throw (Get-SetupText ExistingMixer)
         }
         $plan = New-ChannelPlan $device.InstanceId $Pairs
-        $counts = Get-E2x2EndpointCounts
-        if ($counts.Playback -ne 4 -or $counts.Recording -ne 5) { throw (Get-SetupText StockEndpointCountsMissing) }
+        $pins = @(Get-E2x2LivePinProfiles @(Get-E2x2KsInstances $device.InstanceId))
+        if (-not (Test-E2x2LivePinLayout $pins 4 5)) { throw (Get-SetupText StockEndpointCountsMissing) }
 
         $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss-fff') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,8)
         $backup = Join-Path $BackupRoot $stamp
@@ -453,10 +572,11 @@ function Invoke-MixerDeploy([string]$Source, [string]$BackupRoot, [switch]$Reins
         $staged = Join-Path (Split-Path -Parent $DriverFile) ("ToppingEnhanced-$stamp.tmp")
         Copy-Item -LiteralPath $Source -Destination $staged
         if ((Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash -cne $hash) { throw (Get-SetupText DriverChangedAfterCheck) }
+        $streamMix = $Pairs -eq 12
         $receipt = [pscustomobject]@{
             computer=$env:COMPUTERNAME; instanceId=$device.InstanceId; backup=$stamp
             mixerHash=$hash; rollbackHash=(Get-FileHash -LiteralPath $rollback -Algorithm SHA256).Hash
-            playback=$counts.Playback; recording=$counts.Recording; virtualPairs=$Pairs
+            playback=4; recording=5; virtualPairs=$Pairs; streamMixAvailable=$streamMix
             fileRequested=$true; serviceRequested=$false; filterRequested=$false; registryRequested=$false
         }
         Save-Receipt $receiptPath $receipt
@@ -474,10 +594,10 @@ function Invoke-MixerDeploy([string]$Source, [string]$BackupRoot, [switch]$Reins
         $receipt.registryRequested = $true
         Save-Receipt $receiptPath $receipt
         Write-Plan $plan
-        Restart-E2x2 $device.InstanceId
-        Wait-E2x2Endpoints (4 + $Pairs) (5 + $Pairs)
+        Restart-E2x2 $device.InstanceId (4 + $Pairs) (5 + $Pairs + [int]$streamMix) $receipt $receiptPath
+        Wait-E2x2Endpoints $device.InstanceId (4 + $Pairs) (5 + $Pairs + [int]$streamMix)
         if ((Get-Service -Name $FilterName).Status -ne 'Running') { throw (Get-SetupText MixerServiceNotRunning) }
-        Write-Host (Get-SetupText MixerVerified @($Pairs))
+        Write-Host (Get-SetupText MixerVerified @($Pairs; ($Pairs + [int]$streamMix)))
     } catch {
         if ($receiptPath -and (Test-Path -LiteralPath $receiptPath)) {
             Write-Warning (Get-SetupText RollbackSaved)
@@ -499,7 +619,10 @@ function Get-ActiveBackupRoot([string]$Primary, [string]$Legacy) {
 function Get-RollbackPath([string]$Backup, $Receipt) {
     $name = if ($Receipt.rollbackFile) { $Receipt.rollbackFile } else { 'rollback.reg' }
     if ($name -notmatch '^rollback(?:-[a-f0-9]{32})?\.reg$') { throw (Get-SetupText InvalidBackupPath) }
-    Join-Path $Backup $name
+    $path = Join-Path $Backup $name
+    $file = Get-Item -LiteralPath $path -Force
+    if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw (Get-SetupText InvalidBackupPath) }
+    return $path
 }
 
 function Compare-VirtualProfilePlan($Before, $After) {
@@ -532,6 +655,23 @@ function Remove-VirtualPlan($Registry, $Plan) {
     foreach ($tree in $Plan.Trees) { $Registry.DeleteSubKeyTree($tree, $false) }
 }
 
+function Get-E2x2RestartVeto([string]$InstanceId, [DateTime]$Started, [DateTime]$Finished) {
+    try {
+        $events = Get-WinEvent -FilterHashtable @{ LogName='System'; ProviderName='Microsoft-Windows-Kernel-PnP'
+            Id=225; StartTime=$Started; EndTime=$Finished } -ErrorAction SilentlyContinue
+        foreach ($event in $events) {
+            if ($event.TimeCreated -lt $Started -or $event.TimeCreated -gt $Finished) { continue }
+            $fields = @(([xml]$event.ToXml()).Event.EventData.Data)
+            if (-not ($fields | Where-Object { $_.Name -eq 'DeviceInstance' -and $_.'#text' -eq $InstanceId })) { continue }
+            $path = [string](($fields | Where-Object Name -eq ProcessName | Select-Object -First 1).'#text')
+            $executable = if ($path -match '(?:^|[\\/:])([A-Za-z0-9][A-Za-z0-9._ -]{0,75}\.exe)\z') { $Matches[1] }
+            return [pscustomobject]@{ Executable=$executable }
+        }
+    } catch {
+        # An inaccessible or malformed event log cannot identify the blocker.
+    }
+}
+
 function Invoke-VirtualResizeRestart([string]$InstanceId) {
     $null = Get-InstanceKey $InstanceId
     # The device ID has already been checked against a strict character allowlist.
@@ -542,29 +682,90 @@ function Invoke-VirtualResizeRestart([string]$InstanceId) {
     $start.CreateNoWindow = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
+    $started = Get-Date
     $process = [Diagnostics.Process]::Start($start)
     try {
         $output = $process.StandardOutput.ReadToEndAsync()
         $errors = $process.StandardError.ReadToEndAsync()
         $process.WaitForExit()
-        ConvertFrom-VirtualResizeRestart $process.ExitCode (($output.GetAwaiter().GetResult() + $errors.GetAwaiter().GetResult()).Trim())
+        $finished = Get-Date
+        $code = $process.ExitCode
+        $veto = if ($code -in 1,32,170,2404,3010) { Get-E2x2RestartVeto $InstanceId $started $finished }
+        ConvertFrom-VirtualResizeRestart $code (($output.GetAwaiter().GetResult() + $errors.GetAwaiter().GetResult()).Trim()) $veto
     } finally { $process.Dispose() }
 }
 
-function ConvertFrom-VirtualResizeRestart([int]$Code, [string]$Detail) {
+function ConvertFrom-VirtualResizeRestart([int]$Code, [string]$Detail, $Veto) {
     if ($Code -eq 0) { return 'Applied' }
-    if ($Code -eq 3010) { return 'RestartRequired' }
+    if ($Code -eq 3010 -or ($Veto -and $Code -in 1,32,170,2404)) {
+        if ($Veto.Executable -match '^[A-Za-z0-9][A-Za-z0-9._ -]{0,75}\.exe\z') { return "RestartRequired|$($Veto.Executable)" }
+        return 'RestartRequired'
+    }
     throw ((Get-SetupText PnpRestartFailed @($Code)) + $(if ($Detail) { " $Detail" }))
 }
 
-function Set-InstalledVirtualPairs([ValidateRange(1,12)][int]$Pairs, [string]$BackupRoot = $Backups) {
+function Confirm-VirtualPoolActivation([string]$InstanceId, [int]$Pairs, [bool]$StreamMix, $Receipt, [string]$ReceiptPath) {
+    $playback = 4 + $Pairs
+    $recording = 5 + $Pairs + [int]$StreamMix
+    if (Test-E2x2CurrentPins $InstanceId $playback $recording) {
+        if ($Receipt.restartPending -eq $true) {
+            # The device may have been reconnected outside setup. Retire the old deferral.
+            $Receipt.restartPending = $false
+            Save-Receipt $ReceiptPath $Receipt
+        }
+        return 'Applied'
+    }
+    if ($Receipt.restartPending -eq $true) {
+        $result = Invoke-VirtualResizeRestart $InstanceId
+        if ($result -ne 'Applied') { return $result }
+        # Future checks after a successful software restart wait for the pins without restarting.
+        $Receipt.restartPending = $false
+        Save-Receipt $ReceiptPath $Receipt
+    }
+    Wait-E2x2Endpoints $InstanceId $playback $recording
+    return 'Applied'
+}
+
+function Open-VirtualResizeRegistry {
+    [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
+}
+
+function Complete-LegacyPoolRecovery([string]$InstanceId, [int]$Pairs, [string]$ReceiptPath, $Receipt,
+    [switch]$TopologyChanged) {
+    $recovery = $Receipt.streamMixRecovery
+    $Receipt | Add-Member -NotePropertyName rollbackFile -NotePropertyValue $recovery.rollbackFile -Force
+    $Receipt.rollbackHash = $recovery.rollbackHash
+    $Receipt | Add-Member -NotePropertyName virtualPairs -NotePropertyValue $Pairs -Force
+    $Receipt | Add-Member -NotePropertyName streamMixAvailable -NotePropertyValue $false -Force
+    $pending = $TopologyChanged -or $Receipt.restartPending -eq $true
+    $Receipt | Add-Member -NotePropertyName restartPending -NotePropertyValue $pending -Force
+    Save-Receipt $ReceiptPath $Receipt
+    try { $result = Confirm-VirtualPoolActivation $InstanceId $Pairs $false $Receipt $ReceiptPath }
+    catch { throw (Get-SetupText LegacyPoolRestartFailed @($_.Exception.Message)) }
+    if ($result -eq 'Applied') {
+        $Receipt.PSObject.Properties.Remove('streamMixRecovery')
+        $Receipt.PSObject.Properties.Remove('restartPending')
+        Save-Receipt $ReceiptPath $Receipt
+    }
+    return $result
+}
+
+function Set-InstalledVirtualPairs([ValidateRange(1,12)][int]$Pairs, [string]$BackupRoot = $Backups,
+    [switch]$RestoreLegacyPool) {
     Assert-Admin
     $lock = Enter-DeploymentLock
     $registry = $null
     try {
-        $status = Get-SetupStatus
-        if (-not $status.Ready) { throw (Get-SetupText ResizeNeedsInstall) }
-        $instance = $status.Device.InstanceId
+        if ($RestoreLegacyPool) {
+            # Recovery relies on the installed profile and receipt even if no audio endpoints started.
+            $device = Get-E2x2Device
+            if (-not $device) { throw (Get-SetupText UseOriginalPort) }
+        } else {
+            $status = Get-SetupStatus
+            if (-not $status.Ready) { throw (Get-SetupText ResizeNeedsInstall) }
+            $device = $status.Device
+        }
+        $instance = $device.InstanceId
         $basePath = Get-InstanceKey $instance
         if (@(Get-Filters $basePath) -notcontains $FilterName) { throw (Get-SetupText ResizeNeedsInstall) }
 
@@ -582,7 +783,8 @@ function Set-InstalledVirtualPairs([ValidateRange(1,12)][int]$Pairs, [string]$Ba
         if (($receiptFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $receiptFile.Length -gt 64KB) {
             throw (Get-SetupText InvalidBackupPath)
         }
-        $receipt = Get-Content -LiteralPath $active -Raw | ConvertFrom-Json
+        $previousReceipt = Get-Content -LiteralPath $active -Raw
+        $receipt = $previousReceipt | ConvertFrom-Json
         if ($receipt.computer -ne $env:COMPUTERNAME -or $receipt.instanceId -ne $instance -or
             -not $receipt.registryRequested -or $receipt.backup -notmatch '^\d{8}-\d{6}-\d{3}-[a-f0-9]{8}$') {
             throw (Get-SetupText WrongReceipt)
@@ -592,11 +794,32 @@ function Set-InstalledVirtualPairs([ValidateRange(1,12)][int]$Pairs, [string]$Ba
             throw (Get-SetupText InvalidBackupPath)
         }
         $undo = @(Read-RollbackPlan (Get-RollbackPath $backup $receipt) $receipt)
-        $old = New-VirtualProfilePlan $instance $status.VirtualPairs
-        $new = New-VirtualProfilePlan $instance $Pairs
+        # Registry topology can be ahead of the live endpoints after a deferred restart.
+        $installed = Get-InstalledVirtualPoolLayout $instance
+        if (-not $installed) {
+            throw (Get-SetupText ResizeNeedsInstall)
+        }
+        if ($RestoreLegacyPool) {
+            $recovery = $receipt.streamMixRecovery
+            if ($null -eq $recovery -or [string]$recovery.virtualPairs -notmatch '^(?:[1-9]|1[0-2])$' -or
+                $recovery.rollbackHash -cnotmatch '^[A-F0-9]{64}$' -or
+                $recovery.rollbackFile -notmatch '^rollback(?:-[a-f0-9]{32})?\.reg$') {
+                throw (Get-SetupText LegacyPoolBackupMissing)
+            }
+            $Pairs = [int]$recovery.virtualPairs
+            if (-not $installed.StreamMixAvailable -and $installed.VirtualPairs -ne $Pairs) {
+                throw (Get-SetupText LegacyPoolBackupMissing)
+            }
+            $legacyReceipt = [pscustomobject]@{ instanceId=$instance; rollbackFile=$recovery.rollbackFile
+                rollbackHash=$recovery.rollbackHash }
+            $legacyUndo = @(Read-RollbackPlan (Get-RollbackPath $backup $legacyReceipt) $legacyReceipt)
+        }
+        $streamMix = $Pairs -eq 12 -and -not $RestoreLegacyPool
+        $old = New-VirtualProfilePlan $instance $installed.VirtualPairs -LegacySymmetric:(-not $installed.StreamMixAvailable)
+        $new = New-VirtualProfilePlan $instance $Pairs -LegacySymmetric:$RestoreLegacyPool
         $remove = Compare-VirtualProfilePlan $new $old
         $add = Compare-VirtualProfilePlan $old $new
-        $registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
+        $registry = Open-VirtualResizeRegistry
         foreach ($tree in $old.Trees) {
             if (-not (Test-Path -LiteralPath "HKLM:\$tree") -or
                 -not @($undo | Where-Object { $null -eq $_.Name -and
@@ -609,8 +832,25 @@ function Set-InstalledVirtualPairs([ValidateRange(1,12)][int]$Pairs, [string]$Ba
                 throw (Get-SetupText ResizeNeedsInstall)
             }
         }
-        # A previous attempt can have saved the target profile without activating it.
-        if ($status.VirtualPairs -eq $Pairs) { return (Invoke-VirtualResizeRestart $instance) }
+        if ($RestoreLegacyPool) {
+            foreach ($tree in $new.Trees) {
+                if (-not @($legacyUndo | Where-Object { $null -eq $_.Name -and
+                    ($tree -eq $_.Key -or $tree.StartsWith($_.Key + '\', [StringComparison]::OrdinalIgnoreCase)) }).Count) {
+                    throw (Get-SetupText LegacyPoolBackupMissing)
+                }
+            }
+        }
+        if ($installed.VirtualPairs -eq $Pairs -and $installed.StreamMixAvailable -eq $streamMix) {
+            if ($RestoreLegacyPool) {
+                $expanded = New-VirtualProfilePlan $instance 12
+                $delta = Compare-VirtualProfilePlan $new $expanded
+                if ($delta.Trees | Where-Object { Test-Path -LiteralPath "HKLM:\$_" }) {
+                    throw (Get-SetupText LegacyPoolBackupMissing)
+                }
+                return (Complete-LegacyPoolRecovery $instance $Pairs $active $receipt)
+            }
+            return (Confirm-VirtualPoolActivation $instance $Pairs $streamMix $receipt $active)
+        }
         $ownedValues = @{}
         foreach ($entry in $undo) {
             if ($null -ne $entry.Name) { $ownedValues["$($entry.Key)|$($entry.Name)"] = $true }
@@ -639,6 +879,12 @@ function Set-InstalledVirtualPairs([ValidateRange(1,12)][int]$Pairs, [string]$Ba
             $file = 'rollback-' + [Guid]::NewGuid().ToString('N') + '.reg'
             $path = Join-Path $backup $file
             Save-RollbackPlan $path $manifest
+            if ($streamMix -and -not $installed.StreamMixAvailable) {
+                $priorFile = if ($receipt.rollbackFile) { $receipt.rollbackFile } else { 'rollback.reg' }
+                $receipt | Add-Member -NotePropertyName streamMixRecovery -NotePropertyValue ([pscustomobject]@{
+                    virtualPairs=$installed.VirtualPairs; rollbackFile=$priorFile; rollbackHash=$receipt.rollbackHash
+                }) -Force
+            }
             $receipt | Add-Member -NotePropertyName rollbackFile -NotePropertyValue $file -Force
             $receipt.rollbackHash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
             Save-Receipt $active $receipt
@@ -662,21 +908,31 @@ function Set-InstalledVirtualPairs([ValidateRange(1,12)][int]$Pairs, [string]$Ba
         try {
             Remove-VirtualPlan $registry $remove
             Write-Plan $validated
-            $restart = Invoke-VirtualResizeRestart $instance
-            $receipt | Add-Member -NotePropertyName virtualPairs -NotePropertyValue $Pairs -Force
-            Save-Receipt $active $receipt
-            return $restart
+            if (-not $RestoreLegacyPool) {
+                $restart = Invoke-VirtualResizeRestart $instance
+                $receipt | Add-Member -NotePropertyName virtualPairs -NotePropertyValue $Pairs -Force
+                $receipt | Add-Member -NotePropertyName streamMixAvailable -NotePropertyValue $streamMix -Force
+                $receipt | Add-Member -NotePropertyName restartPending -NotePropertyValue ($restart -ne 'Applied') -Force
+                Save-Receipt $active $receipt
+            }
         } catch {
             $failure = $_
             try {
                 Remove-VirtualPlan $registry $validated
                 Write-Plan ([pscustomobject]@{ Values=$saved })
-                $null = Invoke-VirtualResizeRestart $instance
+                Save-Receipt $active ($previousReceipt | ConvertFrom-Json)
             } catch {
                 throw (Get-SetupText ResizeRollbackFailed @($failure.Exception.Message; $_.Exception.Message))
             }
             throw $failure
         }
+
+        if ($RestoreLegacyPool) {
+            # A failed or deferred restart must not reinstall the unsupported profile.
+            return (Complete-LegacyPoolRecovery $instance $Pairs $active $receipt -TopologyChanged)
+        }
+        if ($restart -ne 'Applied') { return $restart }
+        return (Confirm-VirtualPoolActivation $instance $Pairs $streamMix $receipt $active)
     } finally {
         if ($registry) { $registry.Dispose() }
         $lock.ReleaseMutex()
@@ -693,14 +949,16 @@ function Read-RollbackPlan([string]$Path, $Receipt) {
     $lines = [Text.Encoding]::Unicode.GetString($bytes).TrimStart([char]0xFEFF) -split '\r?\n'
     if ($lines[0] -ne 'Windows Registry Editor Version 5.00') { throw (Get-SetupText RollbackFormatInvalid) }
     $deviceRoot = "SYSTEM\CurrentControlSet\Enum\$($Receipt.instanceId)\Device Parameters"
-    $mediaIds = foreach ($side in 'plb','rec') { for ($i=0; $i -lt 12; $i++) { Get-MediaId $side $i } }
+    $mediaIds = foreach ($i in 0..11) { Get-MediaId plb $i }
+    $mediaIds += foreach ($i in 0..12) { Get-MediaId rec $i }
     $roots = @($mediaIds | ForEach-Object { "$MediaRoot\$_" })
     $roots += "$deviceRoot\Plugin", "$deviceRoot\Config\VirtualChannelProfiles"
     $roots += 'out','in' | ForEach-Object { "$deviceRoot\Config\VirtualChannelProfiles\te_e2x2_vc_$_" }
     $roots += 5..16 | ForEach-Object { "$deviceRoot\Config\SoundDeviceProfiles\plb\sd$_" }
-    $roots += 6..17 | ForEach-Object { "$deviceRoot\Config\SoundDeviceProfiles\rec\sd$_" }
+    $roots += 6..18 | ForEach-Object { "$deviceRoot\Config\SoundDeviceProfiles\rec\sd$_" }
     $roots += foreach ($direction in 'out','in') {
-        0..23 | ForEach-Object { "$deviceRoot\Config\VirtualChannelProfiles\te_e2x2_vc_$direction\Vchan_$($_.ToString('00'))" }
+        $lastChannel = if ($direction -eq 'in') { 25 } else { 23 }
+        0..$lastChannel | ForEach-Object { "$deviceRoot\Config\VirtualChannelProfiles\te_e2x2_vc_$direction\Vchan_$($_.ToString('00'))" }
     }
 
     $current = ''
@@ -720,7 +978,7 @@ function Read-RollbackPlan([string]$Path, $Receipt) {
         $name = $Matches[1]
         $valid = ($current -eq "$deviceRoot\Config" -and $name -eq 'EnablePlugin') -or
             ($current -match ('^' + [regex]::Escape("$deviceRoot\Config") + '\\StreamFormat(?:Out|In)_[0-9]+$') -and $name -eq 'DefaultVirtualChannelProfile') -or
-            ($current -eq "$deviceRoot\Plugin" -and $name -match '^(WeightRegistryFormat|Process_VirtIn_(DevOut|VirtOut)|w_VirtIn[0-9]+_(DevOut|VirtOut)[0-9]+)$')
+            ($current -eq "$deviceRoot\Plugin" -and $name -match '^(WeightRegistryFormat|Process_VirtIn_(DevOut|VirtOut)|w_VirtIn(?:[0-9]|1[0-9]|2[0-3])_(?:DevOut[0-7]|VirtOut(?:[0-9]|1[0-9]|2[0-5])))$')
         if (-not $valid) { throw (Get-SetupText RollbackValueInvalid @($current; $name)) }
         [pscustomobject]@{ Key=$current; Name=$name }
     }
@@ -773,7 +1031,7 @@ function Invoke-MixerRollback([string]$BackupRoot) {
                 }
             } finally { $base.Dispose() }
         }
-        if ($receipt.filterRequested -or $receipt.registryRequested) { Restart-E2x2 $receipt.instanceId }
+        if ($receipt.filterRequested -or $receipt.registryRequested) { Restart-E2x2 $receipt.instanceId $receipt.playback $receipt.recording }
         if (Test-Path -LiteralPath $ServiceKey) {
             $svc = Get-Service -Name $FilterName
             try {
@@ -785,7 +1043,7 @@ function Invoke-MixerRollback([string]$BackupRoot) {
             Invoke-NativeChecked sc.exe @('delete', $FilterName)
         }
         if (Test-Path -LiteralPath $DriverFile -PathType Leaf) { Remove-Item -LiteralPath $DriverFile }
-        Wait-E2x2Endpoints $receipt.playback $receipt.recording
+        Wait-E2x2Endpoints $receipt.instanceId $receipt.playback $receipt.recording
         Move-Item -LiteralPath $active -Destination (Join-Path $backup 'rolled-back.json')
         Write-Host (Get-SetupText StockRestored)
     } finally { $lock.ReleaseMutex(); $lock.Dispose() }
@@ -805,8 +1063,8 @@ function Set-AppStartup([string]$Executable, [bool]$Enabled) {
     }
 }
 
-function Assert-AppStopped {
+function Assert-AppStopped([switch]$AllInstances) {
     $installed = Join-Path $InstallRoot 'ToppingEnhanced.App.exe'
-    $running = @(Get-Process -Name ToppingEnhanced.App -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $installed })
+    $running = @(Get-Process -Name ToppingEnhanced.App -ErrorAction SilentlyContinue | Where-Object { $AllInstances -or $_.Path -eq $installed })
     if ($running.Count) { throw (Get-SetupText CloseMixerFirst) }
 }

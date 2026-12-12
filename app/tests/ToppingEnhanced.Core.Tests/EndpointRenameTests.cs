@@ -269,7 +269,8 @@ public sealed class EndpointRenameTests
         Assert.Equal(render, fake.Persisted);
         Assert.Equal(EndpointRenameResult.Success, await renamer.RenameAsync(EndpointKey.VirtualCapture(pairs - 1), "Recording feed"));
         Assert.Equal(capture, fake.Persisted);
-        Assert.Null(EndpointFixture(AudioFlow.Capture, 18).Key);
+        Assert.Equal(EndpointKey.StreamMix, EndpointFixture(AudioFlow.Capture, 18).Key);
+        Assert.Null(EndpointFixture(AudioFlow.Render, 17).Key);
     }
 
     [Fact]

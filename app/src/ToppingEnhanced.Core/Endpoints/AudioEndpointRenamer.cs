@@ -11,7 +11,7 @@ public readonly record struct EndpointKey(AudioFlow Flow, int Profile)
     public bool IsValid => Flow switch
     {
         AudioFlow.Render => Profile is >= 1 and <= 4 + VirtualChannels.MaxVirtualPairs,
-        AudioFlow.Capture => Profile is >= 1 and <= 5 + VirtualChannels.MaxVirtualPairs,
+        AudioFlow.Capture => Profile is >= 1 and <= VirtualChannels.StreamMixCaptureProfile,
         _ => false
     };
 
@@ -22,6 +22,7 @@ public readonly record struct EndpointKey(AudioFlow Flow, int Profile)
     public int? PlaybackBus => Flow == AudioFlow.Render && Profile is >= 1 and <= 4 ? Profile - 1 : null;
     private int? CaptureChannel => Flow == AudioFlow.Capture && Profile is >= 6 and <= 5 + VirtualChannels.MaxVirtualPairs ? Profile - 6 : null;
     public int? VirtualChannel => PlaybackChannel ?? CaptureChannel;
+    public bool IsStreamMix => this == StreamMix;
 
     public string HardwareLabel => Flow == AudioFlow.Render
         ? PlaybackBus is int bus ? Pair("Playback", bus) : Pair("Virt Out", Profile - 5)
@@ -30,6 +31,7 @@ public readonly record struct EndpointKey(AudioFlow Flow, int Profile)
             1 => "Analog IN 1/2",
             2 => "Mobile IN",
             <= 5 => $"Loopback {Profile * 2 - 5}+{Profile * 2 - 4}",
+            VirtualChannels.StreamMixCaptureProfile => "Stream Mix",
             _ => Pair("Virt In", Profile - 6)
         };
 
@@ -39,7 +41,9 @@ public readonly record struct EndpointKey(AudioFlow Flow, int Profile)
     public static EndpointKey Analog => new(AudioFlow.Capture, 1);
     public static EndpointKey Mobile => new(AudioFlow.Capture, 2);
     public static EndpointKey Loopback(int index) => new(AudioFlow.Capture, index + 3);
-    public static EndpointKey VirtualCapture(int index) => new(AudioFlow.Capture, index + 6);
+    public static EndpointKey VirtualCapture(int index) =>
+        index is >= 0 and < VirtualChannels.MaxVirtualPairs ? new(AudioFlow.Capture, index + 6) : default;
+    public static EndpointKey StreamMix => new(AudioFlow.Capture, VirtualChannels.StreamMixCaptureProfile);
     public static EndpointKey DeviceInput(int monoIndex) => new(AudioFlow.Capture, monoIndex / 2 + 1);
     public static EndpointKey? HardwareSource(int source) => source switch
     {
@@ -117,6 +121,7 @@ public static partial class AudioEndpointMatcher
 
     public static string? DisplayName(EndpointKey key, string? description)
     {
+        if (key.IsStreamMix) return key.DefaultName;
         if (!ChannelName.IsValid(description)) return null;
         string label = key.HardwareLabel;
         if (string.Equals(description, label, StringComparison.OrdinalIgnoreCase)) return key.DefaultName;
@@ -139,7 +144,8 @@ public sealed record EndpointRenameCommand(string DeviceId, string Name, string?
             AudioEndpointMatcher.GetFlow(args[1]) is not { } flow || !ChannelName.IsValid(args[2])) return false;
         string? profile = args.Length == 5 ? args[4] : null;
         if (profile is not null && (args[3] != "--sd-key" ||
-            !EndpointKey.TryParse($"{(flow == AudioFlow.Render ? "plb" : "rec")}/{profile}", out _))) return false;
+            !EndpointKey.TryParse($"{(flow == AudioFlow.Render ? "plb" : "rec")}/{profile}", out var key) ||
+            key.IsStreamMix)) return false;
         command = new(args[1], args[2], profile);
         return true;
     }
@@ -168,11 +174,11 @@ public sealed class WindowsAudioEndpointRenamer(IAudioEndpointAccess access) : I
 {
     private const int AccessDenied = unchecked((int)0x80070005);
 
-    public IReadOnlyList<AudioEndpoint> ReadEndpoints() => access.ReadEndpoints().Where(e => e.Key.HasValue).ToArray();
+    public IReadOnlyList<AudioEndpoint> ReadEndpoints() => access.ReadEndpoints().Where(e => e.Key is { IsStreamMix: false }).ToArray();
 
     public async Task<EndpointRenameResult> RenameAsync(EndpointKey key, string name, bool allowElevation = true)
     {
-        if (!key.IsValid || !ChannelName.IsValid(name)) return EndpointRenameResult.InvalidCommand;
+        if (!key.IsValid || key.IsStreamMix || !ChannelName.IsValid(name)) return EndpointRenameResult.InvalidCommand;
         var matches = ReadEndpoints().Where(endpoint => endpoint.Key == key).Take(2).ToArray();
         if (matches.Length != 1) return EndpointRenameResult.NotFound;
         var endpoint = matches[0];
