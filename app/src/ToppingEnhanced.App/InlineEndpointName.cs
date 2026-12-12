@@ -18,14 +18,14 @@ internal sealed class InlineEndpointName : Grid
     private readonly Button pencil;
     private readonly TextBox editor;
     private readonly Func<string> currentName;
-    private readonly Func<string> visibleName;
+    private readonly string? physicalBusLabel;
     private readonly Func<bool> canEdit;
 
     public InlineEndpointName(EndpointKey key, double size, Func<string> currentName, Func<bool> canEdit,
-        Func<string, Task> commit, Action<string> notify, bool readOnly, Func<string>? visibleName = null)
+        Func<string, Task> commit, Action<string> notify, bool readOnly)
     {
         this.currentName = currentName;
-        this.visibleName = visibleName ?? currentName;
+        physicalBusLabel = key.PlaybackBus.HasValue ? key.HardwareLabel : null;
         this.canEdit = canEdit;
         MinHeight = 24;
         ClipToBounds = true;
@@ -89,8 +89,9 @@ internal sealed class InlineEndpointName : Grid
 
     public void RefreshName()
     {
-        title.Text = visibleName();
-        title.ToolTip = title.Text;
+        title.Text = currentName();
+        title.ToolTip = physicalBusLabel is null || title.Text == physicalBusLabel
+            ? title.Text : $"{title.Text} · {physicalBusLabel}";
     }
 
     public void Begin()

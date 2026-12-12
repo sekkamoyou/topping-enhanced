@@ -48,6 +48,7 @@
     <system:String x:Key="ConfirmPresetOverwrite">{0} 파일을 덮어쓰시겠습니까?</system:String>
     <system:String x:Key="ConfirmRequired">확인 필요</system:String>
     <system:String x:Key="DeviceConnected">연결됨</system:String>
+    <system:String x:Key="DismissToast">알림 닫기</system:String>
     <system:String x:Key="ConnectedDetails">TUSBAudio {1}로 {0}에 연결되어 있습니다.</system:String>
     <system:String x:Key="ConnectionChecking">연결 확인 중</system:String>
     <system:String x:Key="DawLocked">전용 잠금</system:String>

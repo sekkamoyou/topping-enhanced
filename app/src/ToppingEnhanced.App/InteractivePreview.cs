@@ -200,9 +200,9 @@ internal static class InteractivePreview
                     topbarButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, topbarButton));
                     overlay = topbarButton.ContextMenu is { IsOpen: true } appMenu ? appMenu :
                         throw new InvalidOperationException("The topbar menu did not open.");
-                    if (!window.QaHasIcon || topbarButton.Focusable || topbarButton.IsKeyboardFocused ||
+                    if (!window.QaHasWordmark || window.Icon is null || topbarButton.Focusable || topbarButton.IsKeyboardFocused ||
                         topbarButton.FocusVisualStyle is not null)
-                        throw new InvalidOperationException("The titlebar icon or button focus state is incorrect.");
+                        throw new InvalidOperationException("The topbar branding or button focus state is incorrect.");
                     break;
                 case "bus-menu":
                     overlay = window.QaBusMenu() is { IsOpen: true } busMenu ? busMenu :

@@ -1,7 +1,8 @@
 <Window x:Class="ToppingEnhanced.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="TOPPING Enhanced" Icon="Assets/app.ico" Width="1320" Height="800" MinWidth="1080" MinHeight="640"
+        Title="TOPPING Enhanced Mixer" AutomationProperties.Name="{Binding Title, RelativeSource={RelativeSource Self}}"
+        Icon="Assets/app.ico" Width="1320" Height="800" MinWidth="1080" MinHeight="640"
         Background="{StaticResource CanvasTone}" Foreground="{StaticResource TextTone}"
         FontFamily="Segoe UI Variable, Segoe UI" FontSize="13" UseLayoutRounding="True"
         SnapsToDevicePixels="True" BorderThickness="0" WindowStyle="None" WindowStartupLocation="CenterScreen">
@@ -23,16 +24,19 @@
             <Border Grid.ColumnSpan="3" Height="1" VerticalAlignment="Bottom"
                     Background="{StaticResource HairlineTone}" IsHitTestVisible="False" />
             <StackPanel Orientation="Horizontal" VerticalAlignment="Stretch" Background="Transparent" Margin="24,0,0,0">
-                <Image x:Name="CaptionIconImage" Source="{Binding Icon, RelativeSource={RelativeSource AncestorType=Window}}"
-                       Width="20" Height="20" Margin="0,0,9,0" />
-                <TextBlock Text="TOPPING E2x2 OTG" FontSize="16" FontWeight="Bold" VerticalAlignment="Center" />
-                <Ellipse x:Name="ConnectionDot" Width="8" Height="8" Fill="{StaticResource DimTone}" Margin="16,0,7,0" />
-                <TextBlock x:Name="ConnectionText" Text="{DynamicResource ConnectionChecking}" FontSize="11.5" Foreground="{StaticResource MutedTone}" VerticalAlignment="Center" />
+                <Image x:Name="CaptionWordmark" Source="Assets/topping-wordmark.png" Height="11.5" Stretch="Uniform"
+                       VerticalAlignment="Center" Margin="0,0,7,0"
+                       RenderOptions.BitmapScalingMode="HighQuality" />
+                <TextBlock x:Name="CaptionTitle" Text="Enhanced Mixer" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center">
+                    <!-- Center the visible text ink against the wordmark. -->
+                    <TextBlock.RenderTransform><TranslateTransform Y="-1" /></TextBlock.RenderTransform>
+                </TextBlock>
+                <Ellipse x:Name="ConnectionDot" Width="8" Height="8" Fill="{StaticResource DimTone}"
+                         VerticalAlignment="Center" Margin="16,0,7,0" />
+                <TextBlock x:Name="ConnectionText" FontSize="12"
+                           Foreground="{StaticResource MutedTone}" VerticalAlignment="Center" />
             </StackPanel>
-            <Border Grid.Column="1" Background="Transparent" Padding="18,0">
-                <TextBlock x:Name="NoticeText" Foreground="{StaticResource AmberTone}" HorizontalAlignment="Left" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                           AutomationProperties.LiveSetting="Polite" />
-            </Border>
+            <Border Grid.Column="1" Background="Transparent" />
             <StackPanel Grid.Column="2" Orientation="Horizontal">
                 <Button x:Name="ModeButton" Style="{StaticResource TopbarPill}" AutomationProperties.Name="Multi-Bus"
                         Click="ModeMenu" Margin="0,0,8,0" VerticalAlignment="Center" WindowChrome.IsHitTestVisibleInChrome="True">
@@ -92,6 +96,30 @@
         </Border>
         <Border Grid.Row="2" Background="{StaticResource TrayTone}">
             <ContentControl x:Name="HardwareHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+        </Border>
+        <Border x:Name="NoticeToast" Grid.RowSpan="3" Panel.ZIndex="10"
+                Visibility="Collapsed" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                MaxWidth="368" MinHeight="46" Margin="0,0,20,18" CornerRadius="10"
+                Background="{StaticResource PopupTone}" BorderBrush="{StaticResource TrayBorderTone}" BorderThickness="1">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <!-- Offset the line box by 1 DIP to center the visible text against the close glyph. -->
+                <TextBlock x:Name="ToastText" Margin="13,11,3,13" VerticalAlignment="Center"
+                           TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                <Button x:Name="ToastDismissButton" Grid.Column="1" Style="{StaticResource IconButton}"
+                        Width="28" Height="24" Margin="0,0,4,0" VerticalAlignment="Center"
+                        Click="DismissNoticeClick" ToolTip="{DynamicResource DismissToast}"
+                        AutomationProperties.Name="{DynamicResource DismissToast}">
+                    <Path Width="10" Height="10" Stretch="Uniform" Stroke="{StaticResource MutedTone}" StrokeThickness="1.3"
+                          Data="{StaticResource CloseIcon}" />
+                </Button>
+                <Ellipse x:Name="ToastAccent" Width="5" Height="5" Margin="5,5,0,0"
+                         HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False"
+                         Fill="{StaticResource MutedTone}" />
+            </Grid>
         </Border>
     </Grid>
 </Window>

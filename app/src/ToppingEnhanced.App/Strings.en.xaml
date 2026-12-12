@@ -48,6 +48,7 @@
     <system:String x:Key="ConfirmPresetOverwrite">Overwrite {0}?</system:String>
     <system:String x:Key="ConfirmRequired">Confirm required</system:String>
     <system:String x:Key="DeviceConnected">Connected</system:String>
+    <system:String x:Key="DismissToast">Dismiss notification</system:String>
     <system:String x:Key="ConnectedDetails">Connected to {0} using TUSBAudio {1}.</system:String>
     <system:String x:Key="ConnectionChecking">Checking connection</system:String>
     <system:String x:Key="DawLocked">Locked</system:String>

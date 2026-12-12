@@ -9,6 +9,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -48,7 +49,7 @@ public partial class MainWindow : Window
     private string? connectionIssue;
     private readonly HashSet<string> reportedConnectionIssues = [];
     private sealed record ChannelView(Border Card, FaderControl Fader, LedMeter Meter, TextBlock EndpointTag, Button Remove);
-    private sealed record DawView(Border Card, ContentControl Lock, InlineEndpointName Title);
+    private sealed record DawView(Border Card, ContentControl Lock);
     private sealed record BusView(Grid Lane, StackPanel Cards, TextBlock Count, TextBlock Path, ToolTip RouteTip, Border Subtitle,
         InlineEndpointName Title, Button Options, Button Slot, ScrollViewer ChannelList, FaderControl Master, LedMeter Meter, DockPanel Body, DawView Daw);
     private sealed record Frame(string? Version, PlaybackState? Read, bool Applied, bool Metering, PlaybackMeters? Meters,
@@ -138,6 +139,13 @@ public partial class MainWindow : Window
 
     public MainWindow(bool mock = false, bool preview = false, bool readOnly = false, string? previewLanguage = null,
         int previewPairs = VirtualChannels.DefaultVirtualPairs)
+        : this(mock, preview, readOnly, previewLanguage, previewPairs, null, null) { }
+
+    internal MainWindow(ChannelConfigStore previewStore, IAudioEndpointRenamer previewRenamer, string previewLanguage)
+        : this(false, true, false, previewLanguage, VirtualChannels.DefaultVirtualPairs, previewStore, previewRenamer) { }
+
+    private MainWindow(bool mock, bool preview, bool readOnly, string? previewLanguage, int previewPairs,
+        ChannelConfigStore? previewStore, IAudioEndpointRenamer? previewRenamer)
     {
         this.mock = mock;
         this.preview = preview;
@@ -167,11 +175,16 @@ public partial class MainWindow : Window
             catch (Exception error) when (Expected(error)) { Report("ConfigLoadFailed", error); }
         }
 
+        if (preview)
+        {
+            store = previewStore;
+            endpoints = previewRenamer;
+            config = previewStore?.Load() ?? ChannelConfiguration.Default(previewPairs).EnsurePairs(VirtualChannels.MaxVirtualPairs);
+        }
         ApplyLanguage(previewLanguage ?? config.Language);
-        if (preview) config = ChannelConfiguration.Default(previewPairs).EnsurePairs(VirtualChannels.MaxVirtualPairs);
         RefreshConnectionText();
         RenderNotice();
-        state = preview ? PreviewState(previewPairs).WithPairCount(VirtualChannels.MaxVirtualPairs) : config.Playback;
+        state = preview && previewStore is null ? PreviewState(previewPairs).WithPairCount(VirtualChannels.MaxVirtualPairs) : config.Playback;
         applied = state;
         provisionedPairs = state.Channels.Length;
         streamMixAvailable = preview && previewPairs == VirtualChannels.MaxVirtualPairs;
@@ -390,7 +403,30 @@ public partial class MainWindow : Window
     }
 
     internal (string Label, string Toast, int Active, int Provisioned) QaDeviceStatus =>
-        (ConnectionText.Text, NoticeText.Text, channels.Count, provisionedPairs);
+        (ConnectionText.Text, ToastText.Text, channels.Count, provisionedPairs);
+
+    internal void QaShowReconnected()
+    {
+        var levels = lastMeters;
+        QaShowDisconnected();
+        online = true;
+        SetConnection("5.74");
+        CompleteConnection();
+        PushMeters(levels);
+    }
+
+    internal void QaShowNotice(string key, params object?[] arguments)
+    {
+        if (!preview) throw new InvalidOperationException("A preview window is required.");
+        Notify(key, arguments);
+    }
+
+    internal long? QaNoticeDeadline => noticeDeadline;
+    internal void QaExpireNotice(long now)
+    {
+        if (!preview) throw new InvalidOperationException("A preview window is required.");
+        ExpireNotice(now);
+    }
     internal FrameworkElement PreviewCaptionBar => CaptionBar;
     internal void SelectHardwareTab(HardwareTab tab) => hardware.SelectTab(tab);
     internal void SetHardwareExpanded(bool expanded) => hardware.Expand(expanded);
@@ -422,7 +458,7 @@ public partial class MainWindow : Window
         if (lastMeters is { } levels) PushMeters(levels with { StreamMix = PreviewLevel(-14) });
     }
     internal ToggleButton QaProtectionButton => hardware.ProtectionButton;
-    internal bool QaHasIcon => Icon is not null && CaptionIconImage.Source == Icon;
+    internal bool QaHasWordmark => CaptionWordmark.Source is System.Windows.Media.Imaging.BitmapSource { PixelWidth: 280, PixelHeight: 36 };
     internal FrameworkElement QaFirstPlaybackCard => channels.Values.First().Card;
     internal GainSlider QaFirstPlaybackSlider => channels.Values.First().Fader.Slider;
     internal void QaBeginBusRename() => buses[3].Title.Begin();
@@ -521,7 +557,7 @@ public partial class MainWindow : Window
         var heading = GridWithColumns(new(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto);
         heading.Height = 26;
         var key = EndpointKey.Bus(index);
-        var busTitle = CreateNameEditor(key, 16, () => state.IsDaw(index) ? Bus(index) : EndpointName(key));
+        var busTitle = CreateNameEditor(key, 16);
         busTitle.RevealOnHover(heading);
         busTitle.Margin = new Thickness(0, 0, 5, 0);
         Put(heading, busTitle);
@@ -707,16 +743,16 @@ public partial class MainWindow : Window
         var content = new StackPanel();
         card.Child = content;
         var heading = GridWithColumns(new(1, GridUnitType.Star), GridLength.Auto);
-        var alias = CreateNameEditor(EndpointKey.Bus(bus), 14, visibleName: () => BusAlias(bus));
-        alias.RevealOnHover(heading);
-        Put(heading, alias);
+        var title = Text(DefaultDawAlias, 14, bold: true);
+        title.MinHeight = 24;
+        Put(heading, title);
         var badge = new ContentControl { Content = L10n.Text("DawLocked"), Style = (Style)FindResource("DawLockBadge") };
         Put(heading, badge, 1);
         content.Children.Add(heading);
         var controls = hardware.DawControls(bus, () => state.IsDaw(bus) && dawIsolated[bus]);
         controls.Margin = new Thickness(0, 8, 0, 0);
         content.Children.Add(controls);
-        return new(card, badge, alias);
+        return new(card, badge);
     }
 
 
@@ -734,7 +770,7 @@ public partial class MainWindow : Window
         Item(menu, L10n.Text("SwitchDaw"), () => SetState(state.SetDaw(bus, true), organize: true), CanEditDsp && !daw);
         if (!daw) AddVirtualChannelMenu(menu, bus);
         var key = EndpointKey.Bus(bus);
-        Item(menu, L10n.Text("RenameBus"), (daw ? buses[bus].Daw.Title : buses[bus].Title).Begin, CanRename(key));
+        Item(menu, L10n.Text("RenameBus"), buses[bus].Title.Begin, CanRename(key));
         if (CanRestoreName(key)) Item(menu, L10n.Text("RestoreWindowsName"), () => _ = RenameEndpoint(key, EndpointName(key)));
         if (daw)
         {
@@ -745,10 +781,10 @@ public partial class MainWindow : Window
         return menu;
     }
 
-    private InlineEndpointName CreateNameEditor(EndpointKey key, double size, Func<string>? visibleName = null)
+    private InlineEndpointName CreateNameEditor(EndpointKey key, double size)
     {
         var view = new InlineEndpointName(key, size, () => EndpointName(key), () => CanEditName(key),
-            name => RenameEndpoint(key, name, inlineEdit: true), message => Notify(message), readOnly, visibleName);
+            name => RenameEndpoint(key, name, inlineEdit: true), message => Notify(message), readOnly);
         nameEditors.Add(view);
         return view;
     }
@@ -1976,12 +2012,26 @@ public partial class MainWindow : Window
         RenderNotice();
     }
 
+    private void DismissNoticeClick(object sender, RoutedEventArgs args)
+    {
+        if (persistentNotice is not null && !persistentNoticeDismissed)
+            persistentNoticeDismissed = true;
+        else ClearTransientNotice();
+        RenderNotice();
+    }
+
     private void RenderNotice()
     {
         var shown = persistentNoticeDismissed ? transientNotice : persistentNotice ?? transientNotice;
-        NoticeText.Text = shown?.Render() ?? "";
-        NoticeText.ToolTip = shown is null ? null : new TextBlock { Text = NoticeText.Text, MaxWidth = 480, TextWrapping = TextWrapping.Wrap };
-        System.Windows.Shell.WindowChrome.SetIsHitTestVisibleInChrome(NoticeText, shown is not null);
+        string text = shown?.Render() ?? "";
+        bool announce = text.Length != 0 && (NoticeToast.Visibility != Visibility.Visible || ToastText.Text != text);
+        ToastText.Text = text;
+        NoticeToast.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        ToastAccent.Fill = Tone(shown == persistentNotice ? "AmberTone" :
+            shown?.Key == "DeviceReconnectedNotice" ? "GreenTone" :
+            shown?.Key is "DeviceOfflineNotice" or "DeviceReconnectingNotice" ? "AmberTone" : "MutedTone");
+        if (announce && AutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged))
+            UIElementAutomationPeer.CreatePeerForElement(ToastText)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
     }
 
     private void Report(string key, Exception error)

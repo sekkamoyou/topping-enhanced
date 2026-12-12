@@ -59,8 +59,9 @@ public partial class DesktopApp : Application
                 var previewWindow = new MainWindow(preview: true, readOnly: true, previewLanguage: L10n.English);
                 previewWindow.QaEnableDaw();
                 var bitmap = RenderPreviewBitmap(previewWindow, 1080, 640);
-                if (previewWindow.Icon is null || previewWindow.QaProtectionButton.IsChecked == true || previewWindow.QaProtectionButton.IsEnabled)
-                    throw new InvalidOperationException("The packaged app did not start in locked preview mode.");
+                if (previewWindow.Icon is null || !previewWindow.QaHasWordmark ||
+                    previewWindow.QaProtectionButton.IsChecked == true || previewWindow.QaProtectionButton.IsEnabled)
+                    throw new InvalidOperationException("The packaged app branding or locked preview mode is unavailable.");
                 previewWindow.ChangeLanguage(L10n.Korean);
                 RenderPreviewBitmap(previewWindow, bitmap.PixelWidth, bitmap.PixelHeight);
                 if (L10n.Language != L10n.Korean || previewWindow.QaProtectionButton.IsChecked == true || previewWindow.QaProtectionButton.IsEnabled)
@@ -126,7 +127,7 @@ public partial class DesktopApp : Application
                 (e.Args.Length is 2 or 3 or 5 or 6 or 7) &&
                 (e.Args.Length < 6 || e.Args[5] is "en" or "ko") &&
                 (e.Args.Length != 7 || int.TryParse(e.Args[6], out pairs) && VirtualChannels.ValidCount(pairs)) &&
-                (e.Args.Length == 2 || e.Args[2] is "io" or "io-linked" or "io-armed" or "io-unlinked-phantom" or "daw" or "mix" or "hardware-loopback" or "direct-loopback" or "collapsed" or "showcase" or "showcase-mix" or "disconnected" or "stream-mix" or "hardware-inputs" or "hardware-outputs") &&
+                (e.Args.Length == 2 || e.Args[2] is "io" or "io-linked" or "io-armed" or "io-unlinked-phantom" or "daw" or "daw-renamed" or "mix" or "hardware-loopback" or "direct-loopback" or "collapsed" or "showcase" or "showcase-mix" or "disconnected" or "connected-toast" or "workspace-toast" or "warning-toast" or "stream-mix" or "hardware-inputs" or "hardware-outputs") &&
                 (e.Args.Length < 5 || int.TryParse(e.Args[3], out width) && int.TryParse(e.Args[4], out height) && width > 0 && height > 0);
             if (!valid)
             {
@@ -197,8 +198,13 @@ public partial class DesktopApp : Application
         if (tab == "collapsed") window.SetHardwareExpanded(false);
         if (tab is "io-linked" or "io-armed") window.QaAnalogIo(armed: tab == "io-armed");
         if (tab == "io-unlinked-phantom") window.QaAnalogIo(armed: false, linked: false, phantom: true);
-        if (tab is "daw" or "showcase" or "showcase-mix" or "io-unlinked-phantom") window.QaEnableDaw();
+        if (tab is "daw" or "daw-renamed" or "showcase" or "showcase-mix" or "io-unlinked-phantom") window.QaEnableDaw();
+        if (tab == "daw-renamed")
+            window.QaRenameEndpoint(EndpointKey.Bus(3), language == L10n.Korean ? "방송용 DAW" : "Studio Return").GetAwaiter().GetResult();
         if (tab == "disconnected") window.QaShowDisconnected();
+        if (tab == "connected-toast") window.QaShowReconnected();
+        if (tab == "workspace-toast") window.QaShowNotice("WorkspaceRead", "Main");
+        if (tab == "warning-toast") window.QaShowNotice("StreamMixRestartBlocked", "AudioHost.exe");
         if (tab == "stream-mix") window.QaShowStreamMix();
         if (tab == "hardware-outputs") window.QaHardwareOutputs();
         var encoder = new PngBitmapEncoder();

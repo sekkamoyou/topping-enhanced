@@ -9,11 +9,13 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Threading;
 using ToppingEnhanced.App;
 using ToppingEnhanced.Core.Endpoints;
 using ToppingEnhanced.Core.Dsp;
 using ToppingEnhanced.Core.Hardware;
 using ToppingEnhanced.Core.Models;
+using ToppingEnhanced.Core.Storage;
 using Xunit;
 using static ToppingEnhanced.Core.Hardware.E2x2OtgHidProtocol;
 
@@ -74,9 +76,11 @@ public sealed class HardwareWorkspaceDisplayTests
             var seed = ControlCenterWorkspace.Parse(file.ToJsonString(), "Main");
             var driver = new MockHardwareDriver().Read() with { SampleRate = 48000, BufferSize = 256 };
             var snapshot = new HardwareSnapshot("fixture", true, false, driver, seed, seed.Values, new Dictionary<ushort, int>());
+            TopBarWpfTests.VerifyCaption();
             VirtualPoolAndReconnectTests.VerifyPreviewSelectionAndReconnect(snapshot);
             VerifyInactiveChannelMenuUsesInlineRename();
             VerifyPairedInlineRename();
+            VerifyPhysicalBusNames();
             VerifySavedHardwareFaderDisplay();
             StreamMixWpfTests.VerifyDeck();
             HardwareOutputsWpfTests.VerifyDeck(snapshot);
@@ -257,10 +261,13 @@ public sealed class HardwareWorkspaceDisplayTests
             Assert.Equal(Visibility.Visible, alias.Visibility);
             Assert.Equal(8, alias.TranslatePoint(new Point(), loopbackStrip).Y -
                 loopback.TranslatePoint(new Point(0, loopback.ActualHeight), loopbackStrip).Y);
-            window.QaRenameEndpoint(busKey, busKey.HardwareLabel).GetAwaiter().GetResult();
-
             window.QaEnableDaw();
             Layout();
+            var busHeading = Assert.IsType<Grid>(window.QaBusMenuButton.Parent);
+            var busTitle = Assert.Single(Descendants(busHeading).OfType<InlineEndpointName>());
+            Assert.Equal("Studio Return", Assert.Single(Descendants(busTitle).OfType<TextBlock>()).Text);
+            window.QaRenameEndpoint(busKey, busKey.HardwareLabel).GetAwaiter().GetResult();
+
             var dawPicker = Assert.Single(Descendants(window.QaDawCard(3)).OfType<Button>(),
                 button => Equals(button.Style, window.FindResource("LoopbackPickerButton")));
             var selectedTap = Assert.IsType<TextBlock>(dawPicker.Content);
@@ -912,10 +919,156 @@ public sealed class HardwareWorkspaceDisplayTests
                 .Select(label => label.Text));
     }
 
+    private static void VerifyPhysicalBusNames()
+    {
+        var directory = Directory.CreateTempSubdirectory("topping-daw-names-");
+        try
+        {
+            var frame = new DispatcherFrame();
+            var verification = Dispatcher.CurrentDispatcher.InvokeAsync(() =>
+            {
+                try { VerifyPhysicalBusNames(new ChannelConfigStore(directory.FullName)); }
+                finally { frame.Continue = false; }
+            });
+            Dispatcher.PushFrame(frame);
+            verification.Task.GetAwaiter().GetResult();
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    private static void VerifyPhysicalBusNames(ChannelConfigStore store)
+    {
+        var bus = EndpointKey.Bus(3);
+        var capture = EndpointKey.Loopback(2);
+        var virtualPlayback = EndpointKey.VirtualPlayback(0);
+        const string captureName = "Recording Return";
+        const string virtualName = "Game Audio";
+        var config = ChannelConfiguration.Default().WithLocalName(bus, "Studio Return")
+            .WithLocalName(capture, captureName).WithLocalName(virtualPlayback, virtualName);
+        store.Save(config with { Playback = config.Playback.SetDaw(3, true) });
+        var access = new BusNameEndpointAccess(
+            BusNameEndpointAccess.Endpoint(bus, "Studio Return", "out_01_c_06_sd4"),
+            BusNameEndpointAccess.Endpoint(capture, captureName, "in_01_c_08_sd5"),
+            BusNameEndpointAccess.Endpoint(virtualPlayback, virtualName, "out_01_v_00_sd5"));
+        var windowsNames = new WindowsAudioEndpointRenamer(access);
+        var window = new MainWindow(store, windowsNames, "en");
+        try
+        {
+            var root = window.PreviewContent;
+            root.Measure(new Size(1320, 800));
+            root.Arrange(new Rect(0, 0, 1320, 800));
+            root.UpdateLayout();
+
+            for (int index = 0; index < 3; index++)
+                AssertHeader(window, index, EndpointKey.Bus(index).HardwareLabel);
+            AssertHeader(window, 3, "Studio Return");
+            ChooseBusOption("Switch to Virtual Mix Mode");
+            AssertHeader(window, 3, "Studio Return");
+            ChooseBusOption("Switch to DAW / Loopback Mode");
+            AssertHeader(window, 3, "Studio Return");
+
+            var card = window.QaDawCard(3);
+            Assert.DoesNotContain(Descendants(card), item => item is InlineEndpointName);
+            Assert.Contains(Descendants(card).OfType<TextBlock>(), label => label.Text == "DAW / ASIO");
+
+            ChooseBusOption("Rename Bus");
+            var editor = HeaderEditor(window, 3);
+            var input = Assert.Single(Descendants(editor).OfType<TextBox>());
+            Assert.Equal("Studio Return", input.Text);
+            SubmitEditedName(window, editor, "Voice Return");
+            AssertHeader(window, 3, "Voice Return");
+            AwaitSavedName("Voice Return");
+            Assert.Equal((bus, "Voice Return"), Assert.Single(access.Writes));
+
+            var reloaded = new MainWindow(store, windowsNames, "en");
+            try
+            {
+                AssertHeader(reloaded, 3, "Voice Return");
+                Assert.Contains(Descendants(reloaded.QaDawCard(3)).OfType<TextBlock>(), label => label.Text == "DAW / ASIO");
+            }
+            finally { reloaded.Close(); }
+
+            ChooseBusOption("Switch to Virtual Mix Mode");
+            AssertHeader(window, 3, "Voice Return");
+            ChooseBusOption("Switch to DAW / Loopback Mode");
+            SubmitInlineName(window, HeaderEditor(window, 3), bus.HardwareLabel);
+            AwaitSavedName(bus.HardwareLabel);
+            AssertHeader(window, 3, bus.HardwareLabel);
+            Assert.Equal(new[] { (bus, "Voice Return"), (bus, bus.HardwareLabel) }, access.Writes);
+            Assert.Equal(captureName, store.Load().EndpointName(capture));
+            Assert.Equal(virtualName, store.Load().EndpointName(virtualPlayback));
+            Assert.Equal("", store.Load().Playback.BusSettings(3).Alias);
+        }
+        finally { window.Close(); }
+
+        void ChooseBusOption(string text)
+        {
+            var menu = window.QaBusMenu();
+            var item = Assert.Single(menu.Items.OfType<MenuItem>(), item => Equals(item.Header, text));
+            Assert.True(item.IsEnabled);
+            menu.IsOpen = false;
+            item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, item));
+        }
+
+        void AwaitSavedName(string name)
+        {
+            bool Saved()
+            {
+                var saved = store.Load();
+                return saved.EndpointName(bus) == name && !saved.IsNamePending(bus);
+            }
+
+            var frame = new DispatcherFrame();
+            var deadline = Environment.TickCount64 + 5000;
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
+            timer.Tick += (_, _) => frame.Continue = !Saved() && Environment.TickCount64 < deadline;
+            timer.Start();
+            try { Dispatcher.PushFrame(frame); }
+            finally { timer.Stop(); }
+            Assert.True(Saved());
+        }
+
+        static InlineEndpointName HeaderEditor(MainWindow window, int bus) =>
+            Assert.Single(Descendants(Assert.IsType<Grid>(window.QaBusMenuButtonAt(bus).Parent)).OfType<InlineEndpointName>());
+
+        static void AssertHeader(MainWindow window, int bus, string name)
+        {
+            string physical = EndpointKey.Bus(bus).HardwareLabel;
+            var title = Assert.Single(Descendants(HeaderEditor(window, bus)).OfType<TextBlock>());
+            Assert.Equal(name, title.Text);
+            Assert.Equal(name == physical ? physical : $"{name} · {physical}", title.ToolTip);
+        }
+    }
+
+    private sealed class BusNameEndpointAccess(params AudioEndpoint[] endpoints) : IAudioEndpointAccess
+    {
+        public bool IsElevated => false;
+        public List<(EndpointKey Key, string Name)> Writes { get; } = [];
+        public IReadOnlyList<AudioEndpoint> ReadEndpoints() => endpoints;
+        public EndpointWriteResult SetDescription(AudioEndpoint endpoint, string name)
+        {
+            Writes.Add((endpoint.Key!.Value, name));
+            endpoints[Array.IndexOf(endpoints, endpoint)] = endpoint with { Description = name };
+            return new(0, 0);
+        }
+        public bool PersistDescription(AudioEndpoint endpoint, string name) => throw new InvalidOperationException();
+        public Task<EndpointRenameResult> ElevateAsync(EndpointRenameCommand command) => throw new InvalidOperationException();
+
+        public static AudioEndpoint Endpoint(EndpointKey key, string name, string pin) => new(
+            $"{{0.0.{(int)key.Flow}.00000000}}.{{11111111-1111-4111-8111-111111111111}}",
+            name, null, null, null, @"{1}.TUSBAUDIO_ENUM\VID_152A&PID_8756&KS\SYNTHETIC_DAW",
+            @"{1}.\\?\tusbaudio_enum#vid_152a&pid_8756&ks#SYNTHETIC_DAW#{11111111-1111-4111-8111-111111111111}\pcm_" + pin + "_44100");
+    }
+
     private static void SubmitInlineName(MainWindow window, InlineEndpointName editor, string name)
     {
         var pencil = Assert.Single(Descendants(editor).OfType<Button>(), button => Equals(button.Content, "✎"));
         pencil.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, pencil));
+        SubmitEditedName(window, editor, name);
+    }
+
+    private static void SubmitEditedName(MainWindow window, InlineEndpointName editor, string name)
+    {
         var input = Assert.Single(Descendants(editor).OfType<TextBox>());
         Assert.Equal(Visibility.Visible, input.Visibility);
         input.Text = name;
