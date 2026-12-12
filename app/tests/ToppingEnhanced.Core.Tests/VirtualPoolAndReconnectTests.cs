@@ -119,21 +119,28 @@ public sealed class VirtualPoolAndReconnectTests
                     original.Stale = true;
                     await window.QaExchangeDevice(() => throw new InvalidOperationException("Unexpected open before disposal"));
                     Assert.True(original.Disposed);
-                    Assert.Equal("Reconnecting…", window.QaDeviceStatus.Label);
-                    string english = window.QaDeviceStatus.Banner;
+                    Assert.Equal("E2x2 OTG", window.QaDeviceStatus.Label);
+                    string english = window.QaDeviceStatus.Toast;
                     Assert.Contains("disconnected", english);
                     window.ChangeLanguage("ko");
-                    Assert.Equal("다시 연결 중…", window.QaDeviceStatus.Label);
-                    Assert.Contains("연결이 끊겼습니다", window.QaDeviceStatus.Banner);
+                    Assert.Equal("E2x2 OTG", window.QaDeviceStatus.Label);
+                    Assert.Contains("다시 연결 중", window.QaDeviceStatus.Toast);
                     window.ChangeLanguage("en");
-                    Assert.Equal(english, window.QaDeviceStatus.Banner);
+                    Assert.Equal(english, window.QaDeviceStatus.Toast);
 
-                    var replacement = new TestDevice(12);
+                    var replacement = new TestDevice(12, "5.81.3.4");
                     await window.QaExchangeDevice(() => { Assert.True(original.Disposed); return replacement; });
                     Assert.Equal(12, window.QaDeviceStatus.Provisioned);
                     Assert.Equal(6, window.QaDeviceStatus.Active);
-                    Assert.Empty(window.QaDeviceStatus.Banner);
-                    Assert.EndsWith("Connected", window.QaDeviceStatus.Label);
+                    Assert.Equal("E2x2 OTG reconnected.", window.QaDeviceStatus.Toast);
+                    Assert.Equal("E2x2 OTG", window.QaDeviceStatus.Label);
+                    var connection = Assert.IsType<TextBlock>(window.FindName("ConnectionText"));
+                    Assert.Contains("TUSBAudio 5.81", Assert.IsType<string>(connection.ToolTip));
+                    window.ChangeLanguage("ko");
+                    Assert.Equal("E2x2 OTG", window.QaDeviceStatus.Label);
+                    Assert.Equal("E2x2 OTG가 다시 연결되었습니다.", window.QaDeviceStatus.Toast);
+                    Assert.Contains("TUSBAudio 5.81", Assert.IsType<string>(connection.ToolTip));
+                    window.ChangeLanguage("en");
                     replacement.Stale = true;
                     await window.QaExchangeDevice(() => throw new InvalidOperationException("Unexpected open before disposal"));
                     Assert.True(replacement.Disposed);
@@ -142,7 +149,7 @@ public sealed class VirtualPoolAndReconnectTests
                     await window.QaExchangeDevice(() => smaller);
                     Assert.Equal(new[] { 0, 1 }, window.QaVisibleSlots);
                     Assert.Equal(2, window.QaDeviceStatus.Provisioned);
-                    Assert.Empty(window.QaDeviceStatus.Banner);
+                    Assert.Equal("E2x2 OTG reconnected.", window.QaDeviceStatus.Toast);
                     smaller.Stale = true;
                     await window.QaExchangeDevice(() => throw new InvalidOperationException("Unexpected open before disposal"));
                     window.Close();
@@ -161,12 +168,12 @@ public sealed class VirtualPoolAndReconnectTests
     public void OnlyRelevantDeviceBroadcastsWakeTheProbe(int reason, bool expected) =>
         Assert.Equal(expected, DeviceNotifications.IsTopologyEvent(reason));
 
-    private sealed class TestDevice(int pairs) : IMixerBackend
+    private sealed class TestDevice(int pairs, string version = "5.74.0.0") : IMixerBackend
     {
         public bool Stale { get; set; }
         public bool Disposed { get; private set; }
         public string InstanceId => "synthetic";
-        public string DriverVersion => "5.74.0.0";
+        public string DriverVersion => version;
         public ulong ProtocolVersion => 2;
         public MixerCounts Counts => new(8, 10, 8, 10, pairs * 2, pairs * 2);
         public uint[] ReadRoutes(IReadOnlyList<MatrixRoute> routes) => Stale

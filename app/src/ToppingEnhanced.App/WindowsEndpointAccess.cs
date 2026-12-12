@@ -8,11 +8,13 @@ using System.Runtime.InteropServices;
 using System.Security;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 using ToppingEnhanced.Core.Endpoints;
+using ToppingEnhanced.Core.Models;
 
 namespace ToppingEnhanced.App;
 
@@ -44,6 +46,66 @@ internal sealed class WindowsEndpointAccess : IAudioEndpointAccess, IEndpointVis
 
     public IReadOnlyList<AudioEndpoint> ReadEndpoints() =>
         ReadEndpointStates().Select(entry => entry.Endpoint).ToArray();
+
+    internal StreamPoolProvisioning ReadStreamPool(string instance, string? backupRoot = null)
+    {
+        if (!System.Text.RegularExpressions.Regex.IsMatch(instance,
+            @"\AUSB\\VID_152A&PID_8756\\[A-Z0-9&_-]+\z",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant))
+            return StreamPoolProvisioning.Unknown;
+        try
+        {
+            using var root = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+            using var profiles = root.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\{instance}\Device Parameters\Config\SoundDeviceProfiles");
+            using var playback = profiles?.OpenSubKey("plb");
+            using var capture = profiles?.OpenSubKey("rec");
+            if (playback is null || capture is null) return StreamPoolProvisioning.Unknown;
+
+            var renderNames = playback.GetSubKeyNames();
+            var captureNames = capture.GetSubKeyNames();
+            int pairs = renderNames.Length - 4;
+            if (!VirtualChannels.ValidCount(pairs) || !SequentialProfiles(renderNames) || !SequentialProfiles(captureNames))
+                return StreamPoolProvisioning.Unknown;
+            if (captureNames.Length == 5 + pairs) return StreamPoolProvisioning.Legacy;
+            if (pairs != VirtualChannels.MaxVirtualPairs || captureNames.Length != VirtualChannels.StreamMixCaptureProfile)
+                return StreamPoolProvisioning.Unknown;
+
+            using var reserved = capture.OpenSubKey(EndpointKey.StreamMix.ProfileKey);
+            if (reserved is null || !ValidStreamCapture(reserved)) return StreamPoolProvisioning.Unknown;
+            // The reserved pin on the current KS parent proves the new profile is already active.
+            // Ordinary endpoint enumeration may still be catching up, and DSP counts are checked independently.
+            if (ReadVirtualEndpoints(instance).Count(entry => entry.Endpoint.Key == EndpointKey.StreamMix) == 1)
+                return StreamPoolProvisioning.WindowsReady;
+            return VirtualPairDeployment.HasPendingRestart(instance, backupRoot)
+                ? StreamPoolProvisioning.RestartPending : StreamPoolProvisioning.AwaitingPins;
+        }
+        catch (Exception error) when (error is COMException or IOException or UnauthorizedAccessException or SecurityException)
+        {
+            return StreamPoolProvisioning.Unknown;
+        }
+    }
+
+    private static bool SequentialProfiles(string[] names) => Enumerable.Range(1, names.Length)
+        .All(profile => names.Contains($"sd{profile}", StringComparer.OrdinalIgnoreCase));
+
+    private static bool ValidStreamCapture(RegistryKey reserved)
+    {
+        // The provisioning script derives the reserved capture PinNameGuid from this profile identity.
+        byte[] identity = SHA256.HashData(Encoding.UTF8.GetBytes($"topping-enhanced/e2x2-otg/rec/{VirtualChannels.MaxVirtualPairs}"));
+        identity[6] = (byte)((identity[6] & 15) | 128);
+        identity[8] = (byte)((identity[8] & 63) | 128);
+        if (!Guid.TryParse(reserved.GetValue("PinNameGuid") as string, out var pin) ||
+            pin != Guid.ParseExact(Convert.ToHexString(identity.AsSpan(0, 16)), "N")) return false;
+
+        for (int side = 0; side < 2; side++)
+        {
+            using var location = reserved.OpenSubKey($"Loc_0{side}");
+            if (location?.GetValue("Virtual") is not 1 ||
+                location.GetValue("ChannelIndex") is not int channel || channel != VirtualChannels.StreamMixFirstOutput + side)
+                return false;
+        }
+        return true;
+    }
 
     public IReadOnlyList<VirtualEndpointState> ReadVirtualEndpoints(string deviceInstance) =>
         ReadEndpointStates().Where(entry => SupportsVisibility(entry.Endpoint.Key) &&

@@ -131,7 +131,7 @@ public sealed class StreamMixWpfTests
         Dispatcher.PushFrame(frame);
         detection.GetAwaiter().GetResult();
         Assert.Equal(12, readOnly.QaDeviceStatus.Provisioned);
-        Assert.Contains("13 recording pairs", readOnly.QaDeviceStatus.Banner);
+        Assert.Contains("13 recording pairs", readOnly.QaDeviceStatus.Toast);
         Assert.Equal(Visibility.Collapsed, readOnly.QaStreamMixPane.Visibility);
         Assert.True(readOnly.QaStreamMix.Enabled);
         Assert.Equal(0, legacy.RouteWriteCount);
@@ -398,6 +398,86 @@ public sealed class StreamMixWpfTests
         Assert.True(replacement.StreamMixResolved);
         Assert.Equal(EndpointKey.VirtualCapture(0), Assert.Single(replacement.EnabledCaptures));
         Assert.Equal((EndpointKey.VirtualCapture(0), true), Assert.Single(controller.Writes));
+    }
+
+    [Fact]
+    public void OnlyConfirmedPendingReceiptsEnableASoftwareRetry()
+    {
+        var directory = Directory.CreateTempSubdirectory("ToppingPendingReceipt-");
+        try
+        {
+            string payload = Path.Combine(directory.FullName, "active.json");
+            const string instance = "fixture";
+            const string computer = "testhost";
+            File.WriteAllText(payload, """{"instanceId":"fixture","computer":"testhost","registryRequested":true}""");
+            Assert.True(VirtualPairDeployment.MatchesReceipt(directory.FullName, instance, computer));
+            Assert.False(VirtualPairDeployment.MatchesReceipt(directory.FullName, instance, computer, requirePendingRestart: true));
+            File.WriteAllText(payload, """{"instanceId":"fixture","computer":"testhost","registryRequested":true,"restartPending":false}""");
+            Assert.False(VirtualPairDeployment.MatchesReceipt(directory.FullName, instance, computer, requirePendingRestart: true));
+            File.WriteAllText(payload, """{"instanceId":"fixture","computer":"testhost","registryRequested":true,"restartPending":true}""");
+            Assert.True(VirtualPairDeployment.MatchesReceipt(directory.FullName, instance, computer, requirePendingRestart: true));
+            Assert.False(VirtualPairDeployment.MatchesReceipt(directory.FullName, "other", computer, requirePendingRestart: true));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("StreamMixUpgradeFailed", null, true)]
+    [InlineData("StreamMixRestartBlocked", null, true)]
+    [InlineData("StatusWithDetail", "StreamMixUpgradeFailed", true)]
+    [InlineData("StatusWithDetail", "EndpointReadFailed", false)]
+    [InlineData("ConfigSaveFailed", null, false)]
+    public void RecoveryClassifiesOnlyRelatedStandaloneAndWrappedNotices(string key, string? detail, bool clears)
+    {
+        Assert.Equal(clears, MainWindow.IsStreamPoolNotice(key, detail));
+    }
+
+    [Theory]
+    [InlineData(false, "Unknown", "None")]
+    [InlineData(false, "Legacy", "Expand")]
+    [InlineData(false, "RestartPending", "RetryRestart")]
+    [InlineData(false, "WindowsReady", "None")]
+    [InlineData(false, "AwaitingPins", "None")]
+    [InlineData(true, "RestartPending", "None")]
+    [InlineData(true, "Legacy", "None")]
+    public void HealthyOrStillEnumeratingPoolsDoNotOfferAnotherRestart(bool dspReady, string pool, string action)
+    {
+        Assert.Equal(action, VirtualResizeLifecycle.PoolAction(dspReady, Enum.Parse<StreamPoolProvisioning>(pool)).ToString());
+    }
+
+    [Theory]
+    [InlineData("Applied", 0, "Applied", null)]
+    [InlineData("Applied\r\n", 0, "Applied", null)]
+    [InlineData("RestartRequired", 0, "RestartRequired", null)]
+    [InlineData("RestartRequired|AudioHost.exe\r\n", 0, "RestartRequired", "AudioHost.exe")]
+    [InlineData("RestartRequired|C:\\Apps\\AudioHost.exe", 0, "Failed", null)]
+    [InlineData("RestartRequired|AudioHost.exe\r\nother.exe", 0, "Failed", null)]
+    [InlineData("RestartRequired|AudioHost.exe\n\n", 0, "Failed", null)]
+    [InlineData("Applied|AudioHost.exe", 0, "Failed", null)]
+    [InlineData("Applied", 1, "Failed", null)]
+    [InlineData("2", 0, "Failed", null)]
+    public void ParsesOnlyTheSanitizedRestartContract(string stdout, int code, string outcome, string? blocker)
+    {
+        var status = VirtualPairDeployment.ParseOutput(stdout, "", code);
+        Assert.Equal(outcome, status.Outcome.ToString());
+        Assert.Equal(blocker, status.Blocker);
+    }
+
+    [Theory]
+    [InlineData("RestartRequired")]
+    [InlineData("Cancelled")]
+    public async Task LifecycleDoesNotIssueAnotherRequestOnVetoOrCancellation(string name)
+    {
+        int requests = 0, resumes = 0;
+        var outcome = Enum.Parse<VirtualPairOutcome>(name);
+        var result = await VirtualResizeLifecycle.RunAsync(() => Task.CompletedTask,
+            () => { requests++; return Task.FromResult(new VirtualPairStatus(outcome)); },
+            () => throw new InvalidOperationException("Only Applied should start the immediate DSP probe."),
+            () => resumes++);
+        Assert.Equal(1, requests);
+        Assert.Equal(1, resumes);
+        Assert.Equal(outcome, result.Status.Outcome);
+        Assert.False(result.Reconnected);
     }
 
     private static void VerifyEndpointNotice(MainWindow window, FrameworkElement pane, TextBlock status, GainSlider streamMaster, string language)

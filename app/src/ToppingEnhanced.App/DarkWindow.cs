@@ -63,8 +63,13 @@ internal static class DarkWindow
     public static bool ConfirmPhantom(Window owner, string prompt) =>
         Confirm(owner, L10n.Text("PhantomPower"), prompt, L10n.Text("ChangePhantom"), true);
 
-    public static bool ConfirmVirtualPairs(Window owner) => Confirm(owner, L10n.Text("ExpandDriverPool"),
-        L10n.Text("ConfirmVirtualPairs"), L10n.Text("ChangeVirtualPairs"), false);
+    public static bool ConfirmVirtualPairs(Window owner, bool streamMix = false) =>
+        Confirm(owner, L10n.Text(streamMix ? "StreamMixUpgrade" : "ExpandDriverPool"),
+            L10n.Text(streamMix ? "ConfirmStreamMixUpgrade" : "ConfirmVirtualPairs"), L10n.Text("ChangeVirtualPairs"), false);
+
+    public static bool ConfirmStreamMixRestart(Window owner, string? blocker) =>
+        Confirm(owner, L10n.Text("StreamMixRetryRestart"), blocker is null ? L10n.Text("ConfirmStreamMixRestart") :
+            L10n.Format("ConfirmStreamMixRestartBlocked", blocker), L10n.Text("StreamMixRetryRestart"), false);
 
     private static bool Confirm(Window owner, string title, string prompt, string action, bool danger)
     {

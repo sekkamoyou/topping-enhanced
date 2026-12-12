@@ -24,10 +24,10 @@
     <system:String x:Key="MoveVirtualChannel">Move to…</system:String>
     <system:String x:Key="NoActiveVirtualChannels">No active virtual channels</system:String>
     <system:String x:Key="ExpandDriverPool">Expand Driver Pool to 12 Pairs…</system:String>
-    <system:String x:Key="ConfirmVirtualPairs">This one-time upgrade expands the driver pool to 12 pairs. Windows will ask for administrator approval and restart the audio device, briefly interrupting audio. Existing names and routing are saved. Afterward, add or remove individual channels without restarting the device.</system:String>
+    <system:String x:Key="ConfirmVirtualPairs">This one-time upgrade expands the driver pool to 12 playback pairs and 13 recording pairs, including Stream Mix. Windows will ask for administrator approval and restart the audio device, briefly interrupting audio. Existing names and routing are saved. Afterward, add or remove individual channels without restarting the device.</system:String>
     <system:String x:Key="ChangeVirtualPairs">Upgrade and restart</system:String>
     <system:String x:Key="VirtualPairUpdateFailed">Could not expand the driver pool. See the app log for details.</system:String>
-    <system:String x:Key="VirtualPairResizing">Resizing virtual channels to {0} pairs…</system:String>
+    <system:String x:Key="VirtualPairResizing">Upgrading to {0} ordinary pairs plus Stream Mix…</system:String>
     <system:String x:Key="VirtualPairChooseBackup">Choose the original mixer backup folder containing active.json</system:String>
     <system:String x:Key="VirtualPairBackupMissing">No matching setup backup was found. Retry and select the backup folder containing active.json for this device.</system:String>
     <system:String x:Key="VirtualPairRestartRequired">The {0}-pair profile is saved. Windows requires a restart (3010). Close other audio apps and reconnect the interface to the same USB port. If needed, restart Windows.</system:String>
@@ -47,7 +47,8 @@
     <system:String x:Key="ConfirmPresetNames">Apply {0} endpoint names from this preset to Windows sound devices as well?</system:String>
     <system:String x:Key="ConfirmPresetOverwrite">Overwrite {0}?</system:String>
     <system:String x:Key="ConfirmRequired">Confirm required</system:String>
-    <system:String x:Key="Connected">TUSBAudio {0} · Connected</system:String>
+    <system:String x:Key="DeviceConnected">Connected</system:String>
+    <system:String x:Key="ConnectedDetails">Connected to {0} using TUSBAudio {1}.</system:String>
     <system:String x:Key="ConnectionChecking">Checking connection</system:String>
     <system:String x:Key="DawLocked">Locked</system:String>
     <system:String x:Key="DawMode">DAW / Loopback Mode</system:String>
@@ -55,6 +56,8 @@
     <system:String x:Key="Disconnected">Disconnected</system:String>
     <system:String x:Key="Reconnecting">Reconnecting…</system:String>
     <system:String x:Key="DeviceOfflineNotice">E2x2 OTG disconnected. The app will reconnect automatically.</system:String>
+    <system:String x:Key="DeviceReconnectingNotice">E2x2 OTG disconnected. Reconnecting…</system:String>
+    <system:String x:Key="DeviceReconnectedNotice">E2x2 OTG reconnected.</system:String>
     <system:String x:Key="DriverUnavailableNotice">The TOPPING 5.74 audio driver is unavailable.</system:String>
     <system:String x:Key="DspMeterUnavailable">Could not enable the DSP meters.</system:String>
     <system:String x:Key="HardwareAccessFailed">Could not connect to the hardware controls.</system:String>
@@ -224,8 +227,19 @@
     <system:String x:Key="StreamMixHelp">Show the independent Stream Mix for OBS. New sends start muted.</system:String>
     <system:String x:Key="StreamMixUnavailable">Stream Mix requires a driver reporting 12 playback pairs and 13 recording pairs.</system:String>
     <system:String x:Key="StreamMixUpgrade">Upgrade driver pool for Stream Mix…</system:String>
+    <system:String x:Key="ConfirmStreamMixUpgrade">Expand the driver pool to 12 playback pairs and 13 recording pairs, including Stream Mix. Windows will ask for administrator approval and restart the audio device. Audio will pause briefly. After the app detects the new pool, turn on Stream Mix in Settings.</system:String>
+    <system:String x:Key="StreamMixUpgradeReady">The 12-playback, 13-recording pool is ready. Turn on Stream Mix in Settings.</system:String>
+    <system:String x:Key="StreamMixNotDetected">Stream Mix unavailable. The device did not report 12 playback pairs and 13 recording pairs after the upgrade.</system:String>
+    <system:String x:Key="StreamMixRestartRequired">The new profile is saved and Windows has not activated it yet. Close audio apps using TOPPING, then choose Retry Stream Mix driver restart in Settings. Reconnect USB only if the software retry still fails.</system:String>
+    <system:String x:Key="StreamMixUpgradeFailed">The driver pool upgrade failed. Stream Mix is unavailable. See the app log for details.</system:String>
     <system:String x:Key="StreamMixEndpointUnavailable">Windows did not expose the Stream Mix recording endpoint or rejected its visibility change.</system:String>
     <system:String x:Key="StreamMixEndpointProblem">Recording endpoint unavailable</system:String>
     <system:String x:Key="StreamMixEndpointChecking">Checking Windows recording endpoint…</system:String>
     <system:String x:Key="StreamMixHideFailed">Windows could not hide the Stream Mix recording device. Stream Mix sends are muted.</system:String>
+    <system:String x:Key="StreamMixRetryRestart">Retry Stream Mix driver restart…</system:String>
+    <system:String x:Key="ConfirmStreamMixRestart">Try a software restart of the TOPPING device. Close applications using the device first. Audio may pause briefly. Windows may ask for administrator approval.</system:String>
+    <system:String x:Key="ConfirmStreamMixRestartBlocked">Windows reported that {0} blocked the restart. Close it before retrying. Audio may pause briefly, and Windows may ask for administrator approval.</system:String>
+    <system:String x:Key="StreamMixRestartBlocked">{0} blocked the software restart. Close it, then choose Retry Stream Mix driver restart in Settings. Reconnect USB only if the software retry still fails.</system:String>
+    <system:String x:Key="StreamMixWaitingForDsp">Checking whether the new driver profile is active. The app will check again automatically.</system:String>
+    <system:String x:Key="StreamMixRestarting">Retrying the TOPPING software restart…</system:String>
 </ResourceDictionary>

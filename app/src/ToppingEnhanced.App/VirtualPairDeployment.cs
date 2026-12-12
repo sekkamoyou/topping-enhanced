@@ -6,18 +6,31 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using ToppingEnhanced.Core.Models;
 
 namespace ToppingEnhanced.App;
 
 internal enum VirtualPairOutcome { Failed, Applied, RestartRequired, Cancelled }
-internal sealed record VirtualPairStatus(VirtualPairOutcome Outcome, string? Detail = null, int? HelperExitCode = null);
+internal sealed record VirtualPairStatus(VirtualPairOutcome Outcome, string? Detail = null, int? HelperExitCode = null,
+    string? Blocker = null);
 internal sealed record VirtualPairRequest(int Pairs, string BackupRoot, Guid Token, string Language);
 internal sealed record VirtualPairCompletion(VirtualPairStatus Status, bool Reconnected);
 
+internal enum StreamPoolProvisioning { Unknown, Legacy, RestartPending, AwaitingPins, WindowsReady }
+internal enum StreamPoolAction { None, Expand, RetryRestart }
+
 internal static class VirtualResizeLifecycle
 {
+    internal static StreamPoolAction PoolAction(bool dspAvailable, StreamPoolProvisioning provisioning) =>
+        dspAvailable ? StreamPoolAction.None : provisioning switch
+        {
+            StreamPoolProvisioning.Legacy => StreamPoolAction.Expand,
+            StreamPoolProvisioning.RestartPending => StreamPoolAction.RetryRestart,
+            _ => StreamPoolAction.None
+        };
+
     internal static async Task<VirtualPairCompletion> RunAsync(Func<Task> release, Func<Task<VirtualPairStatus>> change,
         Func<Task<bool>> reconnect, Action resume)
     {
@@ -94,7 +107,15 @@ internal static class VirtualPairDeployment
         return null;
     }
 
-    internal static bool MatchesReceipt(string root, string instance, string computer)
+    internal static bool HasPendingRestart(string instance, string? backupRoot = null)
+    {
+        string computer = Environment.MachineName;
+        backupRoot ??= FindBackupRoot(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            Environment.ProcessPath!, Environment.CurrentDirectory, instance, computer);
+        return backupRoot is not null && MatchesReceipt(backupRoot, instance, computer, requirePendingRestart: true);
+    }
+
+    internal static bool MatchesReceipt(string root, string instance, string computer, bool requirePendingRestart = false)
     {
         try
         {
@@ -105,7 +126,9 @@ internal static class VirtualPairDeployment
             var values = receipt.RootElement;
             return values.ValueKind == JsonValueKind.Object &&
                 values.TryGetProperty("registryRequested", out var written) && written.ValueKind == JsonValueKind.True &&
-                Matches("instanceId", instance) && Matches("computer", computer);
+                Matches("instanceId", instance) && Matches("computer", computer) &&
+                (!requirePendingRestart || values.TryGetProperty("restartPending", out var pending) &&
+                    pending.ValueKind == JsonValueKind.True);
             bool Matches(string key, string expected) => values.TryGetProperty(key, out var value) &&
                 value.ValueKind == JsonValueKind.String && string.Equals(value.GetString(), expected, StringComparison.OrdinalIgnoreCase);
         }
@@ -183,12 +206,28 @@ internal static class VirtualPairDeployment
         await process.StandardInput.WriteAsync(script);
         process.StandardInput.Close();
         await process.WaitForExitAsync();
-        string value = (await output).Trim();
-        string detail = (await errors).Trim();
-        return process.ExitCode == 0 && Enum.TryParse(value, out VirtualPairOutcome outcome) &&
-            outcome is VirtualPairOutcome.Applied or VirtualPairOutcome.RestartRequired
-            ? new(outcome) : new(VirtualPairOutcome.Failed, detail.Length > 0 ? detail : $"PowerShell exit code {process.ExitCode}.");
+        return ParseOutput(await output, await errors, process.ExitCode);
     }
+
+    internal static VirtualPairStatus ParseOutput(string output, string error, int exitCode)
+    {
+        string value = output.EndsWith("\r\n", StringComparison.Ordinal) ? output[..^2] :
+            output.EndsWith('\n') ? output[..^1] : output;
+        if (exitCode == 0)
+        {
+            if (value == "Applied") return new(VirtualPairOutcome.Applied);
+            if (value == "RestartRequired") return new(VirtualPairOutcome.RestartRequired);
+            const string blocked = "RestartRequired|";
+            if (value.StartsWith(blocked, StringComparison.Ordinal) && IsBlocker(value[blocked.Length..]))
+                return new(VirtualPairOutcome.RestartRequired, Blocker: value[blocked.Length..]);
+        }
+        string detail = error.Trim();
+        return new(VirtualPairOutcome.Failed, detail.Length > 0 ? detail :
+            exitCode == 0 ? "PowerShell returned an invalid resize status." : $"PowerShell exit code {exitCode}.");
+    }
+
+    private static bool IsBlocker(string name) => name.Length <= 80 &&
+        Regex.IsMatch(name, @"\A[A-Za-z0-9][A-Za-z0-9_ .-]*\.exe\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     internal static VirtualPairStatus ReadStatus(string path, int exitCode)
     {
@@ -197,7 +236,8 @@ internal static class VirtualPairDeployment
             var file = new FileInfo(path);
             if (file.Exists && file.Length <= 64 * 1024 && (file.Attributes & FileAttributes.ReparsePoint) == 0 &&
                 JsonSerializer.Deserialize<VirtualPairStatus>(File.ReadAllText(path)) is { } result &&
-                Enum.IsDefined(result.Outcome) && (exitCode == 0 || result.Outcome == VirtualPairOutcome.Failed))
+                Enum.IsDefined(result.Outcome) && (exitCode == 0 || result.Outcome == VirtualPairOutcome.Failed) &&
+                (result.Blocker is null || result.Outcome == VirtualPairOutcome.RestartRequired && IsBlocker(result.Blocker)))
                 return result;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }

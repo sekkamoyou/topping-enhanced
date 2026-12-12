@@ -31,20 +31,29 @@ namespace ToppingEnhanced.App;
 public partial class MainWindow : Window
 {
     private const string DefaultDawAlias = "DAW / ASIO";
+    private const string SupportedDeviceModel = "E2x2 OTG";
     private const string PlaybackDragFormat = "ToppingEnhanced.PlaybackChannel";
     private sealed record StatusNotice(string Key, params object?[] Arguments)
     {
         public string Render() => L10n.Format(Key, Arguments.Select(value =>
             value is StatusNotice nested ? nested.Render() : value).ToArray());
     }
-    private StatusNotice? notice;
+    private const int NoticeLifetimeMs = 5000;
+    private readonly DispatcherTimer noticeTimer;
+    private StatusNotice? persistentNotice;
+    private StatusNotice? transientNotice;
+    private StatusNotice? notice => persistentNotice ?? transientNotice;
+    private bool persistentNoticeDismissed;
+    private long? noticeDeadline;
+    private string? connectionIssue;
+    private readonly HashSet<string> reportedConnectionIssues = [];
     private sealed record ChannelView(Border Card, FaderControl Fader, LedMeter Meter, TextBlock EndpointTag, Button Remove);
     private sealed record DawView(Border Card, ContentControl Lock, InlineEndpointName Title);
     private sealed record BusView(Grid Lane, StackPanel Cards, TextBlock Count, TextBlock Path, ToolTip RouteTip, Border Subtitle,
         InlineEndpointName Title, Button Options, Button Slot, ScrollViewer ChannelList, FaderControl Master, LedMeter Meter, DockPanel Body, DawView Daw);
     private sealed record Frame(string? Version, PlaybackState? Read, bool Applied, bool Metering, PlaybackMeters? Meters,
         RouteWeight[]? Map, Exception? Error = null, bool[]? Isolation = null, string? MeteringError = null,
-        bool StreamMixAvailable = false);
+        bool StreamMixAvailable = false, StreamPoolProvisioning? StreamPool = null);
     private sealed record StreamSend(TextBlock Name, FaderControl Fader);
     private sealed record StreamView(FaderControl Master, LedMeter Meter, TextBlock EndpointStatus, ScrollViewer Sends,
         Dictionary<int, StreamSend> Channels);
@@ -59,6 +68,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer? timer;
     private readonly HardwareWorkspaceView hardware;
     private readonly IAudioEndpointRenamer? endpoints;
+    private readonly WindowsEndpointAccess? endpointAccess;
     private readonly VirtualEndpointVisibility endpointVisibility;
     private readonly ChannelConfigStore? store;
     private readonly PresetStore? presets;
@@ -101,6 +111,9 @@ public partial class MainWindow : Window
     private bool changingPairs;
     private bool resizeNoticePinned;
     private bool awaitingPoolUpgrade;
+    private string? restartBlocker;
+    private string? resizeBackupRoot;
+    private StreamPoolProvisioning streamPool;
     private bool exchanged;
     private PlaybackState state = PlaybackState.Starter();
     private PlaybackState applied = PlaybackState.Starter();
@@ -131,7 +144,10 @@ public partial class MainWindow : Window
         this.readOnly = readOnly;
         metering = new DspMetering(readOnly || preview);
         InitializeComponent();
-        var endpointAccess = mock || preview ? null : new WindowsEndpointAccess();
+        noticeTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(250) };
+        noticeTimer.Tick += (_, _) => ExpireNotice(Environment.TickCount64);
+        Closed += (_, _) => noticeTimer.Stop();
+        endpointAccess = mock || preview ? null : new WindowsEndpointAccess();
         endpointVisibility = new VirtualEndpointVisibility(endpointAccess, readOnly, preview, mock);
         if (!preview)
         {
@@ -153,6 +169,7 @@ public partial class MainWindow : Window
 
         ApplyLanguage(previewLanguage ?? config.Language);
         if (preview) config = ChannelConfiguration.Default(previewPairs).EnsurePairs(VirtualChannels.MaxVirtualPairs);
+        RefreshConnectionText();
         RenderNotice();
         state = preview ? PreviewState(previewPairs).WithPairCount(VirtualChannels.MaxVirtualPairs) : config.Playback;
         applied = state;
@@ -328,13 +345,13 @@ public partial class MainWindow : Window
     }
 
     internal FrameworkElement PreviewContent => WindowContent;
-    internal void QaShowDisconnected()
+    internal void QaShowDisconnected(bool reconnecting = true)
     {
         if (!preview) throw new InvalidOperationException("A preview window is required.");
-        recovering = true;
+        recovering = reconnecting;
         online = false;
         SetConnection(null);
-        Notify("DeviceOfflineNotice");
+        ShowConnectionIssue(reconnecting ? "DeviceReconnectingNotice" : "DeviceOfflineNotice");
         var quietBuses = Enumerable.Repeat(StereoLevel.Quiet, PlaybackState.BusCount).ToArray();
         var quietChannels = Enumerable.Repeat(StereoLevel.Quiet, state.Channels.Length).ToArray();
         PushMeters(new(quietChannels, quietBuses, quietChannels));
@@ -372,7 +389,7 @@ public partial class MainWindow : Window
         previewRebuildSnapshot = snapshot;
     }
 
-    internal (string Label, string Banner, int Active, int Provisioned) QaDeviceStatus =>
+    internal (string Label, string Toast, int Active, int Provisioned) QaDeviceStatus =>
         (ConnectionText.Text, NoticeText.Text, channels.Count, provisionedPairs);
     internal FrameworkElement PreviewCaptionBar => CaptionBar;
     internal void SelectHardwareTab(int index) => hardware.SelectTab(index);
@@ -977,7 +994,10 @@ public partial class MainWindow : Window
             Render();
             if (!resizeNoticePinned)
             {
-                if (endpointAvailable.Any(CanRestoreName)) Notify("RestoreNamesNotice");
+                if (endpointAvailable.Any(CanRestoreName))
+                {
+                    if (persistentNotice is null || persistentNotice.Key == "RestoreNamesNotice") Notify("RestoreNamesNotice");
+                }
                 else if (notice?.Key == "RestoreNamesNotice") Notify("");
             }
         }
@@ -1147,24 +1167,21 @@ public partial class MainWindow : Window
             if (availabilityChanged && !streamMixAvailable) ResetStreamEndpoint(resetOrdinary: true);
             var previousSlots = appliedSlots;
             online = frame.Version is not null;
-            if (wasOnline && !online && !availabilityChanged) ResetStreamEndpoint(resetOrdinary: true);
+            if (!online) streamPool = StreamPoolProvisioning.Unknown;
+            else if (frame.StreamPool is { } observedPool) streamPool = observedPool;
+            if (wasOnline && !online && !availabilityChanged) _ = endpointVisibility.StopAsync();
             meterEnabled = frame.Metering;
             SetConnection(frame.Version);
-            if (online && !wasOnline)
-            {
-                recovering = false;
-                if (notice?.Key is "DeviceOfflineNotice" or "DriverUnavailableNotice") Notify("");
-                RefreshConnectionText();
-            }
+            if (online && !wasOnline) CompleteConnection();
             if (frame.Error is { } error)
             {
                 retryAt = Environment.TickCount64 + 2000;
                 recovering |= wasOnline;
-                if (!preview && (wasOnline || notice?.Key is not ("DeviceOfflineNotice" or "DriverUnavailableNotice")))
+                if (!preview && (wasOnline || connectionIssue is null))
                     CrashLog.Write("TOPPING DSP connection", error);
-                if (!resizeNoticePinned) Notify(error is TusbDriverUnavailableException or FileNotFoundException or DllNotFoundException or BadImageFormatException
-                    ? "DriverUnavailableNotice" : "DeviceOfflineNotice");
-                RefreshConnectionText();
+                string issue = error is TusbDriverUnavailableException or FileNotFoundException or DllNotFoundException or BadImageFormatException
+                    ? "DriverUnavailableNotice" : recovering ? "DeviceReconnectingNotice" : "DeviceOfflineNotice";
+                ShowConnectionIssue(issue);
                 if (wasOnline || reset || hardware.IsConnected ||
                     error is TusbAudioException { IsDisconnected: true })
                 {
@@ -1214,16 +1231,11 @@ public partial class MainWindow : Window
                     };
                     DisplayPlayback(shown);
                 }
-                if (awaitingPoolUpgrade && streamMixAvailable)
-                {
-                    awaitingPoolUpgrade = false;
-                    Notify("VirtualPairApplied", provisionedPairs);
-                }
-                if (state.StreamMix.Enabled && !streamMixAvailable && !awaitingPoolUpgrade && notice is null)
+                if (state.StreamMix.Enabled && !streamMixAvailable && !awaitingPoolUpgrade && persistentNotice is null)
                     Notify("StreamMixUnavailable");
                 if (activityPending && !HasDspChanges(applied, ForDevice(state, VisibleSlots())))
                     activityPending = false;
-                if (!readOnly && !frame.Metering && notice is null)
+                if (!readOnly && !frame.Metering && persistentNotice is null)
                     Notify("MeterOffNotice");
             }
             else if (frame.Applied || activityChanged && online)
@@ -1250,6 +1262,7 @@ public partial class MainWindow : Window
                 if (preset && !applyingNames) Notify("PresetApplied");
             }
             else if (!online && wasOnline) Render(organize: true);
+            if (online) UpdateStreamPoolNotice();
             if (availabilityChanged || isolationChanged && frame.Read is null) Render();
             if (frame.Metering && notice?.Key is "MeterOffNotice" or "DspMeterUnavailable") Notify("");
             PushMeters(frame.Meters);
@@ -1293,7 +1306,7 @@ public partial class MainWindow : Window
             }
             if (streamEndpoint.Warning is { } warning)
             {
-                if (notice is null || IsStreamEndpointNotice(notice.Key)) Notify(warning);
+                if (persistentNotice is null || IsStreamEndpointNotice(persistentNotice.Key)) Notify(warning);
             }
             else ClearStreamEndpointNotice();
             if (wasReady != streamEndpoint.Ready || previousWarning != streamEndpoint.Warning) Render();
@@ -1398,8 +1411,10 @@ public partial class MainWindow : Window
                 weights = router.ReadMap();
                 lastMapRead = now;
             }
+            var pool = !router.StreamMixAvailable && !readOnly && (newConnection || checkDevice)
+                ? endpointAccess?.ReadStreamPool(driver.InstanceId, resizeBackupRoot) : null;
             return new(driver.DriverVersion, read, didApply, meteringActive, meters, weights,
-                Isolation: isolation, MeteringError: meteringError, StreamMixAvailable: router.StreamMixAvailable);
+                Isolation: isolation, MeteringError: meteringError, StreamMixAvailable: router.StreamMixAvailable, StreamPool: pool);
         }
         catch (Exception error) when (Expected(error))
         {
@@ -1432,14 +1447,52 @@ public partial class MainWindow : Window
 
     private void RefreshConnectionText()
     {
-        if (!preview && !exchanged) return;
         string? version = driverVersion;
         string family = version is null ? "" : string.Join(".", version.Split('.').Take(2));
-        ConnectionText.Text = version is null ? L10n.Text(recovering ? "Reconnecting" : "Disconnected") : L10n.Format("Connected", family);
-        ConnectionText.ToolTip = version is null ? L10n.Text("DeviceOfflineNotice") : ConnectionText.Text;
+        bool checking = version is null && !preview && !exchanged;
+        string status = L10n.Text(version is not null ? "DeviceConnected" : checking ? "ConnectionChecking" :
+            recovering || changingPairs ? "Reconnecting" : "Disconnected");
+        ConnectionText.Text = SupportedDeviceModel;
+        string help = version is not null ? L10n.Format("ConnectedDetails", SupportedDeviceModel, family) :
+            L10n.Text(checking ? "ConnectionChecking" : changingPairs ? "Reconnecting" : connectionIssue ?? "DeviceOfflineNotice");
+        ConnectionText.ToolTip = help;
+        AutomationProperties.SetHelpText(ConnectionText, help);
+        AutomationProperties.SetItemStatus(ConnectionText, status);
         System.Windows.Shell.WindowChrome.SetIsHitTestVisibleInChrome(ConnectionText, true);
-        AutomationProperties.SetItemStatus(this, version is null ? ConnectionText.Text :
+        AutomationProperties.SetItemStatus(this, version is null ? status :
             L10n.Text(meterEnabled ? "DspMeteringActive" : "DspMeteringInactive"));
+    }
+
+    private void ShowConnectionIssue(string key)
+    {
+        if (connectionIssue != key)
+        {
+            ClearConnectionNotices();
+            connectionIssue = key;
+            if (reportedConnectionIssues.Add(key) && persistentNotice is null) Notify(key);
+        }
+        RefreshConnectionText();
+    }
+
+    private void CompleteConnection()
+    {
+        bool reconnected = recovering;
+        recovering = false;
+        connectionIssue = null;
+        reportedConnectionIssues.Clear();
+        ClearConnectionNotices();
+        if (reconnected) Notify("DeviceReconnectedNotice");
+        RefreshConnectionText();
+    }
+
+    private static bool IsConnectionNotice(string key) =>
+        key is "DriverUnavailableNotice" or "DeviceOfflineNotice" or "DeviceReconnectingNotice" or "DeviceReconnectedNotice";
+
+    private void ClearConnectionNotices()
+    {
+        if (persistentNotice is { } persistent && IsConnectionNotice(persistent.Key)) ClearPersistentNotice();
+        if (transientNotice is { } transient && IsConnectionNotice(transient.Key)) ClearTransientNotice();
+        RenderNotice();
     }
 
     private void SetModeLabel(bool allToFirst)
@@ -1475,7 +1528,7 @@ public partial class MainWindow : Window
         Item(menu, L10n.Text("RouteAllPlayback"), () => Assign(true, _ => 0), CanEditDsp && channels.Count > 0 && !state.IsDaw(0));
         AddVirtualChannelMenu(menu, state.FirstVirtualBus(), includeRestore: false);
         if (!preview && !mock && provisionedPairs < VirtualChannels.MaxVirtualPairs && channels.Count == provisionedPairs)
-            Item(menu, L10n.Text("ExpandDriverPool"), () => _ = ExpandDriverPoolAsync(), CanEditDsp);
+            Item(menu, L10n.Text("ExpandDriverPool"), () => _ = ExpandDriverPoolAsync(), CanExpandDriverPool);
         return menu;
     }
 
@@ -1501,19 +1554,49 @@ public partial class MainWindow : Window
         }
     }
 
-    private bool CanExpandDriverPool => CanEditDsp && !closing && !exiting && !applyingNames && renaming.Count == 0 &&
-        UsesWindowsStreamEndpoint && provisionedPairs < VirtualChannels.MaxVirtualPairs;
+    private StreamPoolAction PoolAction => CanEditDsp && !closing && !exiting && !applyingNames && renaming.Count == 0 &&
+        UsesWindowsStreamEndpoint ? VirtualResizeLifecycle.PoolAction(streamMixAvailable, streamPool) : StreamPoolAction.None;
+    private bool CanExpandDriverPool => PoolAction == StreamPoolAction.Expand;
 
-    private async Task ExpandDriverPoolAsync()
+    private static bool IsPoolNotice(StatusNotice notice) =>
+        IsStreamPoolNotice(notice.Key, (notice.Arguments.FirstOrDefault() as StatusNotice)?.Key);
+
+    internal static bool IsStreamPoolNotice(string key, string? detailKey = null) =>
+        (key == "StatusWithDetail" ? detailKey : key) is "StreamMixRestartRequired" or "StreamMixRestartBlocked"
+            or "StreamMixWaitingForDsp" or "StreamMixUnavailable" or "StreamMixUpgradeFailed";
+
+    private void UpdateStreamPoolNotice()
     {
-        if (!CanEditDsp || closing || applyingNames || renaming.Count != 0 || preview || mock ||
-            provisionedPairs >= VirtualChannels.MaxVirtualPairs || backend?.InstanceId is not { } instance ||
-            !DarkWindow.ConfirmVirtualPairs(this)) return;
-        if (backend?.InstanceId != instance) return;
+        if (streamMixAvailable)
+        {
+            if (notice is { } current && IsPoolNotice(current))
+                Notify(awaitingPoolUpgrade && !state.StreamMix.Enabled ? "StreamMixUpgradeReady" : "");
+            awaitingPoolUpgrade = false;
+            restartBlocker = null;
+            return;
+        }
+        if (persistentNotice is { } shown && !IsPoolNotice(shown)) return;
+        if (streamPool is StreamPoolProvisioning.WindowsReady or StreamPoolProvisioning.AwaitingPins)
+        {
+            if (notice?.Key != "StreamMixWaitingForDsp") ShowResizeNotice("StreamMixWaitingForDsp");
+        }
+        else if (awaitingPoolUpgrade && streamPool == StreamPoolProvisioning.RestartPending)
+        {
+            string key = restartBlocker is null ? "StreamMixRestartRequired" : "StreamMixRestartBlocked";
+            if (notice?.Key != key) ShowResizeNotice(key, restartBlocker);
+        }
+    }
+
+    private async Task ExpandDriverPoolAsync(bool forStreamMix = false, bool retryRestart = false)
+    {
+        var action = retryRestart ? StreamPoolAction.RetryRestart : StreamPoolAction.Expand;
+        if (PoolAction != action || backend?.InstanceId is not { } instance || endpointAccess is null) return;
+        bool confirmed = retryRestart ? DarkWindow.ConfirmStreamMixRestart(this, restartBlocker) :
+            DarkWindow.ConfirmVirtualPairs(this, forStreamMix);
+        if (!confirmed || PoolAction != action || backend?.InstanceId != instance) return;
         const int target = VirtualChannels.MaxVirtualPairs;
         changingPairs = true;
         timer?.Stop();
-        ShowResizeNotice("VirtualPairResizing", target);
         try
         {
             while (exchange is { } inFlight)
@@ -1522,31 +1605,46 @@ public partial class MainWindow : Window
                 await Dispatcher.Yield(DispatcherPriority.Background);
             }
             while (readingEndpointNames) await Task.Delay(25);
+            if (backend?.InstanceId != instance || !online || streamMixAvailable) return;
+            // Recheck Windows after confirmation. A reconnect may already have activated the requested profile.
+            streamPool = await Task.Run(() => endpointAccess.ReadStreamPool(instance, resizeBackupRoot));
+            if (VirtualResizeLifecycle.PoolAction(streamMixAvailable, streamPool) != action)
+            {
+                UpdateStreamPoolNotice();
+                return;
+            }
             string? backup = await FindResizeBackupAsync(instance);
             if (backup is null) { ShowResizeNotice("VirtualPairBackupMissing"); return; }
+            resizeBackupRoot = backup;
 
             config = config.SaveActivePlayback(state) with { HasLayout = true };
             var saved = config;
             await Task.Run(() => store?.Save(saved));
             if (!ReferenceEquals(saved, config)) SaveConfig();
-            ShowResizeNotice("VirtualPairResizing", target);
-            await endpointVisibility.StopAsync();
+            ShowResizeNotice(retryRestart ? "StreamMixRestarting" : "VirtualPairResizing", target);
+            ResetStreamEndpoint(resetOrdinary: true);
+            await endpointVisibility.WaitForIdleAsync();
             online = false;
+            SetConnection(null);
             string language = L10n.Language;
             var result = await VirtualResizeLifecycle.RunAsync(
                 () => Task.WhenAll(hardware.SuspendForResizeAsync(), Task.Run(Disconnect)),
                 () => VirtualPairDeployment.ApplyAsync(target, backup, language),
-                () => VirtualResizeLifecycle.WaitForReconnectAsync(() => HasResizedDsp(instance, target), TimeSpan.FromSeconds(10)),
+                () => VirtualResizeLifecycle.WaitForReconnectAsync(() => HasResizedDsp(instance), TimeSpan.FromSeconds(10)),
                 hardware.ResumeAfterResize);
             if (result.Status.Outcome is VirtualPairOutcome.Applied or VirtualPairOutcome.RestartRequired)
+            {
                 awaitingPoolUpgrade = true;
+                restartBlocker = result.Status.Blocker;
+            }
             string key = result.Status.Outcome switch
             {
                 VirtualPairOutcome.Cancelled => "AdminCancelled",
-                VirtualPairOutcome.RestartRequired => "VirtualPairRestartRequired",
-                VirtualPairOutcome.Applied when result.Reconnected => "VirtualPairApplied",
-                VirtualPairOutcome.Applied => "VirtualPairNotDetected",
-                _ => "VirtualPairUpdateFailed"
+                VirtualPairOutcome.RestartRequired when restartBlocker is not null => "StreamMixRestartBlocked",
+                VirtualPairOutcome.RestartRequired => "StreamMixWaitingForDsp",
+                VirtualPairOutcome.Applied when result.Reconnected => "StreamMixUpgradeReady",
+                VirtualPairOutcome.Applied => "StreamMixWaitingForDsp",
+                _ => "StreamMixUpgradeFailed"
             };
             if (result.Status.Outcome == VirtualPairOutcome.Failed)
             {
@@ -1555,18 +1653,26 @@ public partial class MainWindow : Window
                     ShowResizeNotice("StatusWithDetail", new StatusNotice(key), new StatusNotice("VirtualPairNoStatus", code));
                 else ShowResizeNotice(key);
             }
-            else if (result.Reconnected || result.Status.Outcome == VirtualPairOutcome.Cancelled) Notify(key, target);
-            else ShowResizeNotice(key, target);
+            else if (result.Status.Outcome == VirtualPairOutcome.Cancelled && retryRestart && awaitingPoolUpgrade)
+            {
+                if (restartBlocker is { } blocker) ShowResizeNotice("StreamMixRestartBlocked", blocker);
+                else ShowResizeNotice("StreamMixRestartRequired");
+            }
+            else if (result.Reconnected) Notify(state.StreamMix.Enabled ? "" : key);
+            else if (result.Status.Outcome == VirtualPairOutcome.Cancelled) Notify(key);
+            else if (result.Status.Blocker is { } blocker) ShowResizeNotice(key, blocker);
+            else ShowResizeNotice(key);
         }
         catch (Exception error) when (Expected(error))
         {
             CrashLog.Write("Virtual channel pool upgrade", error);
-            ShowResizeNotice("VirtualPairUpdateFailed");
+            ShowResizeNotice("StreamMixUpgradeFailed");
         }
         finally
         {
             changingPairs = false;
             retryAt = 0;
+            RefreshConnectionText();
             if (!closing) timer?.Start();
         }
     }
@@ -1611,12 +1717,12 @@ public partial class MainWindow : Window
             VirtualPairDeployment.MatchesReceipt(picker.FolderName, instance, computer) ? picker.FolderName : null;
     }
 
-    private static bool HasResizedDsp(string instance, int pairs)
+    private static bool HasResizedDsp(string instance)
     {
         try
         {
             using var probe = new LiveTusbMixerBackend(expectedInstance: instance, readOnly: true);
-            return probe.Counts.VirtIn == pairs * 2 && probe.Counts.VirtOut == pairs * 2;
+            return VirtualChannels.HasStreamMix(probe.Counts.VirtIn, probe.Counts.VirtOut);
         }
         catch (Exception error) when (Expected(error)) { return false; }
     }
@@ -1636,7 +1742,7 @@ public partial class MainWindow : Window
         Item(menu, L10n.Text("RoutingMap"), ShowRoutingMap);
         var stream = new MenuItem { Header = L10n.Text("StreamMixSetting"), IsCheckable = true, IsChecked = state.StreamMix.Enabled,
             IsEnabled = CanEditDsp && (streamMixAvailable || state.StreamMix.Enabled || CanExpandDriverPool),
-            ToolTip = L10n.Text(!streamMixAvailable ? "StreamMixUnavailable" : streamEndpoint.Warning ?? "StreamMixHelp") };
+            ToolTip = L10n.Text(!streamMixAvailable ? StreamPoolTooltip() : streamEndpoint.Warning ?? "StreamMixHelp") };
         stream.Click += async (_, _) =>
         {
             await ToggleStreamMixAsync();
@@ -1645,7 +1751,15 @@ public partial class MainWindow : Window
         ToolTipService.SetShowOnDisabled(stream, true);
         menu.Items.Add(stream);
         if (!streamMixAvailable && state.StreamMix.Enabled && CanExpandDriverPool)
-            Item(menu, L10n.Text("StreamMixUpgrade"), () => _ = ExpandDriverPoolAsync());
+            Item(menu, L10n.Text("StreamMixUpgrade"), () => _ = ExpandDriverPoolAsync(forStreamMix: true));
+        if (PoolAction == StreamPoolAction.RetryRestart)
+        {
+            var retry = new MenuItem { Header = L10n.Text("StreamMixRetryRestart"),
+                ToolTip = restartBlocker is { } blocker ? L10n.Format("StreamMixRestartBlocked", blocker) :
+                    L10n.Text("StreamMixRestartRequired") };
+            retry.Click += (_, _) => _ = ExpandDriverPoolAsync(forStreamMix: true, retryRestart: true);
+            menu.Items.Add(retry);
+        }
         Item(menu, L10n.Text("ExportPresetMenu"), ExportPreset);
         Item(menu, L10n.Text("ImportPresetMenu"), () => _ = ImportPresetAsync(), CanEditDsp && !applyingNames && renaming.Count == 0);
         var restore = new MenuItem { Header = L10n.Text("RestoreWindowsNames") };
@@ -1702,6 +1816,13 @@ public partial class MainWindow : Window
         return menu;
     }
 
+    private string StreamPoolTooltip() => streamPool switch
+    {
+        StreamPoolProvisioning.WindowsReady or StreamPoolProvisioning.AwaitingPins => "StreamMixWaitingForDsp",
+        StreamPoolProvisioning.RestartPending => "StreamMixRestartRequired",
+        _ => "StreamMixUnavailable"
+    };
+
     private static bool IsStreamEndpointNotice(string key) => key is "StreamMixEndpointUnavailable" or "StreamMixHideFailed";
 
     private void ClearStreamEndpointNotice()
@@ -1737,7 +1858,7 @@ public partial class MainWindow : Window
         bool enabled = !state.StreamMix.Enabled;
         if (enabled && !streamMixAvailable)
         {
-            if (CanExpandDriverPool) await ExpandDriverPoolAsync();
+            if (CanExpandDriverPool) await ExpandDriverPoolAsync(forStreamMix: true);
             return;
         }
         if (UsesWindowsStreamEndpoint) ResetStreamEndpoint();
@@ -1792,24 +1913,73 @@ public partial class MainWindow : Window
 
     private void Notify(string key, params object?[] arguments)
     {
-        resizeNoticePinned = false;
-        notice = key.Length == 0 ? null : new(key, arguments);
+        if (key.Length == 0)
+        {
+            if (persistentNotice is not null) ClearPersistentNotice();
+            else ClearTransientNotice();
+        }
+        else if (IsTimedNotice(key))
+        {
+            if (persistentNotice is not null && !persistentNoticeDismissed) return;
+            transientNotice = new(key, arguments);
+            noticeDeadline = Environment.TickCount64 + NoticeLifetimeMs;
+            noticeTimer.Start();
+        }
+        else
+        {
+            ShowPersistentNotice(new(key, arguments), pinned: false);
+            return;
+        }
         RenderNotice();
     }
 
-    private void ShowResizeNotice(string key, params object?[] arguments)
+    private static bool IsTimedNotice(string key) =>
+        key is "DeviceOfflineNotice" or "DeviceReconnectingNotice" or "DeviceReconnectedNotice"
+            or "NameSaved" or "EndpointRenamed" or "EndpointRenamedLive" or "InvalidEndpointName"
+            or "PresetApplied" or "PresetExported" or "PresetNamesApplied" or "WorkspaceRead"
+            or "StreamMixUpgradeReady" or "AdminCancelled";
+
+    private void ShowResizeNotice(string key, params object?[] arguments) =>
+        ShowPersistentNotice(new(key, arguments), pinned: true);
+
+    private void ShowPersistentNotice(StatusNotice next, bool pinned)
     {
-        resizeNoticePinned = true;
-        notice = new(key, arguments);
+        resizeNoticePinned = pinned;
+        if (persistentNotice is { } current && current.Key == next.Key && current.Render() == next.Render()) return;
+        ClearTransientNotice();
+        persistentNotice = next;
+        persistentNoticeDismissed = false;
+        RenderNotice();
+    }
+
+    private void ClearPersistentNotice()
+    {
+        persistentNotice = null;
+        persistentNoticeDismissed = false;
+        resizeNoticePinned = false;
+    }
+
+    private void ClearTransientNotice()
+    {
+        transientNotice = null;
+        noticeDeadline = null;
+        noticeTimer.Stop();
+    }
+
+    private void ExpireNotice(long now)
+    {
+        // A tick queued for an earlier toast must respect the current deadline.
+        if (noticeDeadline is not long deadline || now < deadline) return;
+        ClearTransientNotice();
         RenderNotice();
     }
 
     private void RenderNotice()
     {
-        string text = notice?.Render() ?? "";
-        NoticeText.Text = text;
-        NoticeText.ToolTip = notice is null ? null : new TextBlock { Text = text, MaxWidth = 480, TextWrapping = TextWrapping.Wrap };
-        System.Windows.Shell.WindowChrome.SetIsHitTestVisibleInChrome(NoticeText, notice is not null);
+        var shown = persistentNoticeDismissed ? transientNotice : persistentNotice ?? transientNotice;
+        NoticeText.Text = shown?.Render() ?? "";
+        NoticeText.ToolTip = shown is null ? null : new TextBlock { Text = NoticeText.Text, MaxWidth = 480, TextWrapping = TextWrapping.Wrap };
+        System.Windows.Shell.WindowChrome.SetIsHitTestVisibleInChrome(NoticeText, shown is not null);
     }
 
     private void Report(string key, Exception error)

@@ -24,10 +24,10 @@
     <system:String x:Key="MoveVirtualChannel">버스 이동…</system:String>
     <system:String x:Key="NoActiveVirtualChannels">활성 가상 채널이 없습니다</system:String>
     <system:String x:Key="ExpandDriverPool">드라이버 풀 12쌍으로 확장…</system:String>
-    <system:String x:Key="ConfirmVirtualPairs">드라이버의 가상 채널을 12쌍으로 한 번 확장합니다. Windows 관리자 승인 후 오디오 장치가 다시 시작되며 소리가 잠시 끊깁니다. 기존 이름과 라우팅은 유지됩니다. 이후에는 장치를 다시 시작하지 않고 채널을 하나씩 추가하거나 제거할 수 있습니다.</system:String>
+    <system:String x:Key="ConfirmVirtualPairs">스트림 믹스를 포함해 드라이버의 가상 채널을 재생 12쌍, 녹음 13쌍으로 한 번 확장합니다. Windows 관리자 승인 후 오디오 장치가 다시 시작되며 소리가 잠시 끊깁니다. 기존 이름과 라우팅은 유지됩니다. 이후에는 장치를 다시 시작하지 않고 채널을 하나씩 추가하거나 제거할 수 있습니다.</system:String>
     <system:String x:Key="ChangeVirtualPairs">확장 후 다시 시작</system:String>
     <system:String x:Key="VirtualPairUpdateFailed">드라이버의 가상 채널을 확장하지 못했습니다. 자세한 내용은 앱 로그를 확인하세요.</system:String>
-    <system:String x:Key="VirtualPairResizing">가상 채널을 {0}쌍으로 변경 중…</system:String>
+    <system:String x:Key="VirtualPairResizing">일반 채널 {0}쌍과 스트림 믹스로 확장 중…</system:String>
     <system:String x:Key="VirtualPairChooseBackup">active.json이 들어 있는 최초 믹서 백업 폴더 선택</system:String>
     <system:String x:Key="VirtualPairBackupMissing">이 장치의 설치 백업을 찾지 못했습니다. 다시 시도하여 active.json이 들어 있는 백업 폴더를 선택하세요.</system:String>
     <system:String x:Key="VirtualPairRestartRequired">프로필을 {0}쌍으로 저장했습니다. Windows에서 재시작을 요구합니다(3010). 다른 오디오 앱을 닫고 같은 USB 포트에 장치를 다시 연결하세요. 필요한 경우 Windows를 다시 시작하세요.</system:String>
@@ -47,7 +47,8 @@
     <system:String x:Key="ConfirmPresetNames">프리셋의 엔드포인트 이름 {0}개를 Windows 사운드 장치에도 적용하시겠습니까?</system:String>
     <system:String x:Key="ConfirmPresetOverwrite">{0} 파일을 덮어쓰시겠습니까?</system:String>
     <system:String x:Key="ConfirmRequired">확인 필요</system:String>
-    <system:String x:Key="Connected">TUSBAudio {0} · 연결됨</system:String>
+    <system:String x:Key="DeviceConnected">연결됨</system:String>
+    <system:String x:Key="ConnectedDetails">TUSBAudio {1}로 {0}에 연결되어 있습니다.</system:String>
     <system:String x:Key="ConnectionChecking">연결 확인 중</system:String>
     <system:String x:Key="DawLocked">전용 잠금</system:String>
     <system:String x:Key="DawMode">DAW / 루프백 전용 모드</system:String>
@@ -55,6 +56,8 @@
     <system:String x:Key="Disconnected">연결 끊김</system:String>
     <system:String x:Key="Reconnecting">다시 연결 중…</system:String>
     <system:String x:Key="DeviceOfflineNotice">E2x2 OTG 연결이 끊겼습니다. 장치를 다시 연결하면 자동으로 복구됩니다.</system:String>
+    <system:String x:Key="DeviceReconnectingNotice">E2x2 OTG 연결이 끊겼습니다. 다시 연결 중…</system:String>
+    <system:String x:Key="DeviceReconnectedNotice">E2x2 OTG가 다시 연결되었습니다.</system:String>
     <system:String x:Key="DriverUnavailableNotice">TOPPING 5.74 오디오 드라이버를 사용할 수 없습니다.</system:String>
     <system:String x:Key="DspMeterUnavailable">DSP 미터를 켤 수 없습니다.</system:String>
     <system:String x:Key="HardwareAccessFailed">하드웨어 제어 기능에 연결할 수 없습니다.</system:String>
@@ -224,8 +227,19 @@
     <system:String x:Key="StreamMixHelp">OBS용 독립 스트림 믹스를 표시합니다. 새 전송은 음소거로 시작합니다.</system:String>
     <system:String x:Key="StreamMixUnavailable">스트림 믹스를 사용하려면 드라이버에서 재생 12쌍과 녹음 13쌍이 감지되어야 합니다.</system:String>
     <system:String x:Key="StreamMixUpgrade">스트림 믹스용 드라이버 풀 확장…</system:String>
+    <system:String x:Key="ConfirmStreamMixUpgrade">스트림 믹스를 포함해 드라이버 풀을 재생 12쌍, 녹음 13쌍으로 확장합니다. Windows 관리자 승인 후 오디오 장치가 다시 시작되며 소리가 잠시 끊깁니다. 새 구성이 감지되면 설정에서 스트림 믹스를 켜세요.</system:String>
+    <system:String x:Key="StreamMixUpgradeReady">재생 12쌍과 녹음 13쌍 구성이 준비됐습니다. 설정에서 스트림 믹스를 켜세요.</system:String>
+    <system:String x:Key="StreamMixNotDetected">확장 후 장치에서 재생 12쌍과 녹음 13쌍을 감지하지 못했습니다. 스트림 믹스를 사용할 수 없습니다.</system:String>
+    <system:String x:Key="StreamMixRestartRequired">새 프로필을 저장했으며 Windows에서 아직 활성화하지 않았습니다. TOPPING을 사용 중인 오디오 앱을 닫고 설정에서 스트림 믹스 드라이버 다시 시작 재시도를 선택하세요. 소프트웨어 재시도도 실패할 때만 USB를 다시 연결하세요.</system:String>
+    <system:String x:Key="StreamMixUpgradeFailed">드라이버 풀을 확장하지 못해 스트림 믹스를 사용할 수 없습니다. 자세한 내용은 앱 로그를 확인하세요.</system:String>
     <system:String x:Key="StreamMixEndpointUnavailable">Windows에서 스트림 믹스 녹음 장치를 찾지 못했거나 장치 상태 변경을 거부했습니다.</system:String>
     <system:String x:Key="StreamMixEndpointProblem">녹음 장치를 사용할 수 없음</system:String>
     <system:String x:Key="StreamMixEndpointChecking">Windows 녹음 장치 확인 중…</system:String>
     <system:String x:Key="StreamMixHideFailed">Windows에서 스트림 믹스 녹음 장치를 숨기지 못했습니다. 스트림 믹스 전송은 음소거 상태입니다.</system:String>
+    <system:String x:Key="StreamMixRetryRestart">스트림 믹스 드라이버 다시 시작 재시도…</system:String>
+    <system:String x:Key="ConfirmStreamMixRestart">TOPPING 장치의 소프트웨어 다시 시작을 시도합니다. 먼저 장치를 사용 중인 앱을 닫아 주세요. 오디오가 잠시 끊길 수 있으며 Windows에서 관리자 승인을 요청할 수 있습니다.</system:String>
+    <system:String x:Key="ConfirmStreamMixRestartBlocked">Windows에서 {0}이(가) 다시 시작을 막았다고 보고했습니다. 해당 앱을 닫은 후 다시 시도하세요. 오디오가 잠시 끊길 수 있으며 Windows에서 관리자 승인을 요청할 수 있습니다.</system:String>
+    <system:String x:Key="StreamMixRestartBlocked">{0}이(가) 소프트웨어 다시 시작을 막았습니다. 해당 앱을 닫고 설정에서 스트림 믹스 드라이버 다시 시작 재시도를 선택하세요. 소프트웨어 재시도도 실패할 때만 USB를 다시 연결하세요.</system:String>
+    <system:String x:Key="StreamMixWaitingForDsp">새 드라이버 프로필이 활성화됐는지 확인 중입니다. 앱이 자동으로 다시 확인합니다.</system:String>
+    <system:String x:Key="StreamMixRestarting">TOPPING 장치의 소프트웨어 다시 시작을 재시도하는 중…</system:String>
 </ResourceDictionary>
