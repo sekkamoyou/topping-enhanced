@@ -16,8 +16,13 @@ public static class VirtualChannels
     public static PlaybackState ForDriver(PlaybackState playback, int provisioned, IReadOnlyCollection<int> activeSlots)
     {
         var expanded = playback.WithPairCount(provisioned);
-        return expanded with { Channels = expanded.Channels.Select((pair, i) => activeSlots.Contains(i) ? pair :
-            pair with { Bus = -1, Gain = pair.Gain with { Muted = true }, LoopbackEnabled = false }).ToArray() };
+        return expanded with
+        {
+            Channels = expanded.Channels.Select((pair, i) => activeSlots.Contains(i) ? pair :
+                pair with { Bus = -1, Gain = pair.Gain with { Muted = true }, LoopbackEnabled = false }).ToArray(),
+            StreamMix = expanded.StreamMix with { Sends = expanded.StreamMix.Sends.Select((send, i) =>
+                activeSlots.Contains(i) ? send : send with { Muted = true }).ToArray() }
+        };
     }
 
     public static int Detect(int inputs, int outputs)

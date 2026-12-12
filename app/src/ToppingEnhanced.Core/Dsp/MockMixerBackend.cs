@@ -11,7 +11,13 @@ public sealed class MockMixerBackend : IMixerBackend
     public string DriverVersion => "Simulation";
     public ulong ProtocolVersion => 2;
     public MixerCounts Counts { get; }
-    public MockMixerBackend(int pairs = VirtualChannels.DefaultVirtualPairs) => Counts = new(8, 10, 8, 10, pairs * 2, pairs * 2);
+    public MockMixerBackend(int pairs = VirtualChannels.DefaultVirtualPairs) : this(pairs, streamMix: false) { }
+
+    public MockMixerBackend(int pairs, bool streamMix)
+    {
+        if (streamMix && pairs != VirtualChannels.MaxVirtualPairs) throw new ArgumentOutOfRangeException(nameof(pairs));
+        Counts = new(8, 10, 8, 10, pairs * 2, pairs * 2 + (streamMix ? 2 : 0));
+    }
     public int RouteWriteCount { get; private set; }
     public int MeterWriteCount { get; private set; }
 

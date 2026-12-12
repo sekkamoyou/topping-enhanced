@@ -45,7 +45,15 @@ public sealed record ChannelConfiguration(PlaybackState Playback, bool HasLayout
         var expanded = EnsurePairs(active.Channels.Length);
         var dormant = expanded.Playback.Channels.Skip(active.Channels.Length)
             .Select(channel => channel with { Bus = active.VirtualDestination(channel.Bus) });
-        return expanded with { Playback = active with { Channels = [.. active.Channels, .. dormant] } };
+        var dormantSends = expanded.Playback.StreamMix.Sends.Skip(active.Channels.Length);
+        return expanded with
+        {
+            Playback = active with
+            {
+                Channels = [.. active.Channels, .. dormant],
+                StreamMix = active.StreamMix with { Sends = [.. active.StreamMix.Sends, .. dormantSends] }
+            }
+        };
     }
 
     private static bool[] GrowFlags(bool[] flags, int pairs)
@@ -96,17 +104,18 @@ public sealed record ChannelConfiguration(PlaybackState Playback, bool HasLayout
 
     public ChannelConfiguration WithLocalName(EndpointKey key, string name, bool applyOnEnable = false)
     {
-        if (!key.IsValid || !ChannelName.IsValid(name)) throw new ArgumentException("Invalid endpoint name.", nameof(name));
+        if (!key.IsValid || key.IsStreamMix || !ChannelName.IsValid(name)) throw new ArgumentException("Invalid endpoint name.", nameof(name));
         if (key.PlaybackChannel is int i) return WithLocalName(i, name);
         return SaveEndpointName(key, new(name, true, true, applyOnEnable && key.VirtualChannel.HasValue));
     }
 
     public ChannelConfiguration WithPending(EndpointKey key, bool pending) =>
-        key.PlaybackChannel is int i ? WithPending(i, pending) : SaveEndpointName(key, ReadEndpointName(key) with { Pending = pending });
+        key.IsStreamMix ? this : key.PlaybackChannel is int i ? WithPending(i, pending) :
+            SaveEndpointName(key, ReadEndpointName(key) with { Pending = pending });
 
     public ChannelConfiguration WithLiveName(EndpointKey key, string? name)
     {
-        if (!key.IsValid) return this;
+        if (!key.IsValid || key.IsStreamMix) return this;
         if (key.PlaybackChannel is int i) return WithLiveName(i, name);
         var current = ReadEndpointName(key);
         if (current.Local) return SaveEndpointName(key, current with { Pending = current.Name != name });
@@ -159,7 +168,7 @@ public sealed record ChannelConfiguration(PlaybackState Playback, bool HasLayout
             Language is not ("auto" or "en" or "ko") || Playback?.Channels is null || PendingNames?.Length != Playback.Channels.Length ||
             CustomNames is not null && CustomNames.Length != Playback.Channels.Length ||
             EndpointNames is not null && EndpointNames.Any(entry => !EndpointKey.TryParse(entry.Key, out var key) ||
-                key.PlaybackChannel.HasValue || entry.Value is null || !ChannelName.IsValid(entry.Value.Name) ||
+                key.IsStreamMix || key.PlaybackChannel.HasValue || entry.Value is null || !ChannelName.IsValid(entry.Value.Name) ||
                 (entry.Value.Pending || entry.Value.ApplyOnEnable) && !entry.Value.Local ||
                 entry.Value.ApplyOnEnable && !key.VirtualChannel.HasValue))
             throw new InvalidDataException("Invalid channel configuration.");

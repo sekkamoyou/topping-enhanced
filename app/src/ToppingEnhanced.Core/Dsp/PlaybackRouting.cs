@@ -1,19 +1,31 @@
 using ToppingEnhanced.Core.Models;
+using ToppingEnhanced.Core.Native;
 using static ToppingEnhanced.Core.Dsp.MixerRouting;
 
 namespace ToppingEnhanced.Core.Dsp;
 
-public sealed record PlaybackMeters(StereoLevel[] Channels, StereoLevel[] Buses, StereoLevel[] Loopbacks);
+public sealed record PlaybackMeters(StereoLevel[] Channels, StereoLevel[] Buses, StereoLevel[] Loopbacks)
+{
+    public StereoLevel? StreamMix { get; init; }
+}
 
 public sealed class PlaybackRouting
 {
     private readonly IMixerBackend backend;
     private readonly MatrixRoute[][] physicalRoutes;
     private readonly MatrixRoute[][] directRoutes;
+    private readonly MatrixRoute[] streamMixRoutes;
     private static readonly ChannelAddress[] BusOutputs = Enumerable.Range(0, PlaybackState.BusCount * 2)
         .Select(i => Address(ChannelGroup.Device, i)).ToArray();
-    private readonly MeterAddress[] meters;
+    private static readonly ChannelAddress[] StreamMixOutputs =
+    [
+        Address(ChannelGroup.Virtual, VirtualChannels.StreamMixFirstOutput),
+        Address(ChannelGroup.Virtual, VirtualChannels.StreamMixFirstOutput + 1)
+    ];
+    private readonly MeterAddress[] ordinaryMeters;
+    private MeterAddress[]? metersWithStreamMix;
     public int PairCount { get; }
+    public bool StreamMixAvailable { get; }
 
     public PlaybackRouting(IMixerBackend backend)
     {
@@ -21,14 +33,21 @@ public sealed class PlaybackRouting
         if (backend.ProtocolVersion != 2 || backend.Counts is not { DevOut: 8, AppIn: >= 8 })
             throw new IOException("Expected protocol 2 with four physical playback pairs.");
         PairCount = VirtualChannels.Detect(backend.Counts.VirtIn, backend.Counts.VirtOut);
+        StreamMixAvailable = VirtualChannels.HasStreamMix(backend.Counts.VirtIn, backend.Counts.VirtOut);
         physicalRoutes = Enumerable.Range(0, PairCount)
             .Select(channel => Enumerable.Range(0, PlaybackState.BusCount * 2)
                 .SelectMany(output => Enumerable.Range(0, 2).Select(side => Route(channel, side, ChannelGroup.Device, output))).ToArray()).ToArray();
         directRoutes = Enumerable.Range(0, PairCount)
             .Select(channel => Enumerable.Range(0, 2).Select(side => Route(channel, side, ChannelGroup.Virtual, channel * 2 + side)).ToArray()).ToArray();
-        meters = Enumerable.Range(0, PairCount * 2).Select(i => new MeterAddress(false, Address(ChannelGroup.Virtual, i)))
+        streamMixRoutes = StreamMixAvailable
+            ? Addresses(backend.Counts.DevIn, backend.Counts.AppIn, PairCount * 2)
+                .SelectMany(input => StreamMixOutputs.Select(output => new MatrixRoute(input, output))).ToArray()
+            : [];
+        ordinaryMeters = Enumerable.Range(0, PairCount * 2).Select(i => new MeterAddress(false, Address(ChannelGroup.Virtual, i)))
             .Concat(BusOutputs.Select(output => new MeterAddress(true, output)))
             .Concat(Enumerable.Range(0, PairCount * 2).Select(i => new MeterAddress(true, Address(ChannelGroup.Virtual, i)))).ToArray();
+        if (StreamMixAvailable)
+            metersWithStreamMix = [.. ordinaryMeters, .. StreamMixOutputs.Select(output => new MeterAddress(true, output))];
     }
 
     public PlaybackState Read(PlaybackState fallback)
@@ -65,6 +84,7 @@ public sealed class PlaybackRouting
 
     public PlaybackState RestoreActiveLoopbacks(PlaybackState actual, PlaybackState saved, IReadOnlyCollection<int> activeSlots)
     {
+        saved.Validate();
         saved = saved.WithPairCount(PairCount);
         var restored = actual with
         {
@@ -73,7 +93,8 @@ public sealed class PlaybackRouting
                 : channel).ToArray()
         };
         ApplyChanges(actual, restored);
-        return restored;
+        ReconcileStreamMix(saved.StreamMix, activeSlots);
+        return restored with { StreamMix = saved.StreamMix };
     }
 
     public bool[] ReadDawIsolation(PlaybackState state)
@@ -161,6 +182,33 @@ public sealed class PlaybackRouting
         }
         if (routes.Count > 0) backend.WriteRoutes(routes, gains);
         if (outputs.Count > 0) backend.WriteOutputs(outputs, masters);
+        if (StreamMixAvailable && (restorePreset || applyLayout || before.StreamMix.Enabled != after.StreamMix.Enabled ||
+            before.StreamMix.Master != after.StreamMix.Master || !before.StreamMix.Sends.SequenceEqual(after.StreamMix.Sends)))
+            ReconcileStreamMix(after.StreamMix);
+    }
+
+    // The app passes projected states for normal edits and saved preferences with active slots on reconnect.
+    private void ReconcileStreamMix(StreamMixState mix, IReadOnlyCollection<int>? activeSlots = null)
+    {
+        if (!StreamMixAvailable) return;
+        var existing = backend.ReadRoutes(streamMixRoutes);
+        var changed = new List<MatrixRoute>();
+        var gains = new List<uint>();
+        for (int i = 0; i < streamMixRoutes.Length; i++)
+        {
+            var (input, output) = streamMixRoutes[i];
+            int slot = input.Index / 2;
+            uint desired = mix.Enabled && input.Group == ChannelGroup.Virtual && input.Index % 2 == output.Index % 2 &&
+                (activeSlots is null || activeSlots.Contains(slot)) ? mix.Sends[slot].Gain : 0;
+            if (existing[i] == desired) continue;
+            changed.Add(streamMixRoutes[i]);
+            gains.Add(desired);
+        }
+        uint master = mix.Master.Gain;
+        bool masterChanged = mix.Enabled && backend.ReadOutputs(StreamMixOutputs).Any(gain => gain != master);
+        if (masterChanged && master == 0) backend.WriteOutputs(StreamMixOutputs, [master, master]);
+        if (changed.Count != 0) backend.WriteRoutes(changed, gains);
+        if (masterChanged && master != 0) backend.WriteOutputs(StreamMixOutputs, [master, master]);
     }
 
     public bool RefreshMetering(bool enableIfDisabled)
@@ -175,7 +223,7 @@ public sealed class PlaybackRouting
     {
         if (Enumerable.Range(0, PairCount).All(activeSlots.Contains)) return;
         var counts = backend.Counts;
-        var outputs = Addresses(counts.DevOut, counts.AppOut, PairCount * 2);
+        var outputs = Addresses(counts.DevOut, counts.AppOut, StreamMixAvailable ? PairCount * 2 + 2 : PairCount * 2);
         var routes = Addresses(counts.DevIn, counts.AppIn, PairCount * 2)
             .SelectMany(input => outputs
                 .Where(output => IsInactive(input) || IsInactive(output))
@@ -184,16 +232,36 @@ public sealed class PlaybackRouting
         var audible = routes.Where((_, i) => gains[i] != 0).ToArray();
         if (audible.Length != 0) backend.WriteRoutes(audible, new uint[audible.Length]);
 
-        bool IsInactive(ChannelAddress address) => address.Group == ChannelGroup.Virtual && !activeSlots.Contains(address.Index / 2);
+        bool IsInactive(ChannelAddress address) => address.Group == ChannelGroup.Virtual && address.Index < PairCount * 2 &&
+            !activeSlots.Contains(address.Index / 2);
     }
 
     public PlaybackMeters ReadMeters()
     {
-        var values = backend.ReadMeters(meters);
+        var extended = metersWithStreamMix;
+        double[] values;
+        try { values = ReadMeterValues(extended ?? ordinaryMeters); }
+        catch (Exception error) when (extended is not null &&
+            error is InvalidDataException or IOException and not TusbAudioException { IsDisconnected: true })
+        {
+            // Only pin the fallback for this connection after the ordinary request succeeds.
+            values = ReadMeterValues(ordinaryMeters);
+            metersWithStreamMix = null;
+            extended = null;
+        }
         StereoLevel[] Pairs(int start, int count) => Enumerable.Range(0, count)
             .Select(i => new StereoLevel(values[start + i * 2], values[start + i * 2 + 1])).ToArray();
         return new(Pairs(0, PairCount), Pairs(PairCount * 2, PlaybackState.BusCount),
-            Pairs(PairCount * 2 + BusOutputs.Length, PairCount));
+            Pairs(PairCount * 2 + BusOutputs.Length, PairCount))
+        {
+            StreamMix = extended is not null ? new StereoLevel(values[^2], values[^1]) : null
+        };
+    }
+
+    private double[] ReadMeterValues(MeterAddress[] selectors)
+    {
+        var values = backend.ReadMeters(selectors);
+        return values.Length == selectors.Length ? values : throw new InvalidDataException("Unexpected playback meter count.");
     }
 
     public RouteWeight[] ReadMap()

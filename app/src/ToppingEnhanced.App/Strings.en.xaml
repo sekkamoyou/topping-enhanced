@@ -214,4 +214,18 @@
     <system:String x:Key="Waiting">Waiting</system:String>
     <system:String x:Key="WaitingForStatus">Waiting for status</system:String>
     <system:String x:Key="WorkspaceRead">Loaded TOPPING workspace · {0}</system:String>
+    <system:String x:Key="StreamMixTitle">Stream Mix</system:String>
+    <system:String x:Key="StreamMixSetting">Stream Mix</system:String>
+    <system:String x:Key="StreamMixCaptureHint">In OBS, add an Audio Input Capture source and select Stream Mix.</system:String>
+    <system:String x:Key="StreamMixMaster">Stream Mix master</system:String>
+    <system:String x:Key="StreamMixSends">Stream Mix sends by active channel</system:String>
+    <system:String x:Key="StreamMixSend">Stream Mix send for {0}</system:String>
+    <system:String x:Key="StreamMixEmpty">No active playback channels</system:String>
+    <system:String x:Key="StreamMixHelp">Show the independent Stream Mix for OBS. New sends start muted.</system:String>
+    <system:String x:Key="StreamMixUnavailable">Stream Mix requires a driver reporting 12 playback pairs and 13 recording pairs.</system:String>
+    <system:String x:Key="StreamMixUpgrade">Upgrade driver pool for Stream Mix…</system:String>
+    <system:String x:Key="StreamMixEndpointUnavailable">Windows did not expose the Stream Mix recording endpoint or rejected its visibility change.</system:String>
+    <system:String x:Key="StreamMixEndpointProblem">Recording endpoint unavailable</system:String>
+    <system:String x:Key="StreamMixEndpointChecking">Checking Windows recording endpoint…</system:String>
+    <system:String x:Key="StreamMixHideFailed">Windows could not hide the Stream Mix recording device. Stream Mix sends are muted.</system:String>
 </ResourceDictionary>

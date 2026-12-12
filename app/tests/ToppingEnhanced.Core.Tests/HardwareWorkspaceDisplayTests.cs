@@ -78,6 +78,7 @@ public sealed class HardwareWorkspaceDisplayTests
             VerifyInactiveChannelMenuUsesInlineRename();
             VerifyPairedInlineRename();
             VerifySavedHardwareFaderDisplay();
+            StreamMixWpfTests.VerifyDeck();
             var window = new MainWindow(preview: true, previewLanguage: "ko");
             window.QaHardware(snapshot);
             var root = window.PreviewContent;
@@ -350,7 +351,7 @@ public sealed class HardwareWorkspaceDisplayTests
                     row.TranslatePoint(new Point(), buses).Y));
                 for (int i = 0; i < headers.Length; i++)
                 {
-                    var subtitle = Assert.IsType<Border>(headers[i].Children[1]);
+                    var subtitle = Assert.IsType<Grid>(headers[i].Children[1]);
                     double bottom = subtitle.TranslatePoint(new Point(0, subtitle.ActualHeight), buses).Y;
                     Assert.Equal(height < 700 ? 2 : 13, faderRows[i].TranslatePoint(new Point(), buses).Y - bottom);
                 }
@@ -607,10 +608,10 @@ public sealed class HardwareWorkspaceDisplayTests
         Assert.False(settings.Focusable);
         Click(settings);
         var settingsMenu = Assert.IsType<ContextMenu>(settings.ContextMenu);
-        Assert.Equal(new[] { "라우팅 맵", "프리셋 내보내기...", "프리셋 가져오기...", "Windows 이름 복원", "Separator",
+        Assert.Equal(new[] { "라우팅 맵", "스트림 믹스", "프리셋 내보내기...", "프리셋 가져오기...", "Windows 이름 복원", "Separator",
             "닫기 시 트레이로 최소화", "Windows 시작 시 자동 실행", "언어", "Separator", "종료" }, Entries(settingsMenu));
-        Assert.All(new[] { settingsMenu.Items[5], settingsMenu.Items[6] }, item => Assert.True(Assert.IsType<MenuItem>(item).IsCheckable));
-        var languages = Assert.IsType<MenuItem>(settingsMenu.Items[7]);
+        Assert.All(new[] { settingsMenu.Items[1], settingsMenu.Items[6], settingsMenu.Items[7] }, item => Assert.True(Assert.IsType<MenuItem>(item).IsCheckable));
+        var languages = Assert.IsType<MenuItem>(settingsMenu.Items[8]);
         Assert.Equal(new[] { "Windows 설정 따름", "English", "한국어" }, languages.Items.OfType<MenuItem>().Select(item => item.Header));
         Click(settings);
         Assert.False(settingsMenu.IsOpen);

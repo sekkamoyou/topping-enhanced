@@ -79,7 +79,16 @@
         </Grid>
         <Border Grid.Row="1" x:Name="BusFrame" MaxWidth="1680" HorizontalAlignment="Center"
                 Width="{Binding ActualWidth, ElementName=WindowContent}" Style="{StaticResource MixerColumnFrame}">
-            <Grid x:Name="BusGrid" />
+            <Grid Grid.IsSharedSizeScope="True">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="4*" />
+                    <ColumnDefinition x:Name="StreamDividerColumn" Width="0" />
+                    <ColumnDefinition x:Name="StreamColumn" Width="0" />
+                </Grid.ColumnDefinitions>
+                <Grid x:Name="BusGrid" />
+                <Border Grid.Column="1" Background="{StaticResource HairlineTone}" />
+                <Border Grid.Column="2" x:Name="StreamHost" Padding="12,16,0,20" Visibility="Collapsed" />
+            </Grid>
         </Border>
         <Border Grid.Row="2" Background="{StaticResource TrayTone}">
             <ContentControl x:Name="HardwareHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />

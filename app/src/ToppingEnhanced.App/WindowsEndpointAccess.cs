@@ -46,7 +46,7 @@ internal sealed class WindowsEndpointAccess : IAudioEndpointAccess, IEndpointVis
         ReadEndpointStates().Select(entry => entry.Endpoint).ToArray();
 
     public IReadOnlyList<VirtualEndpointState> ReadVirtualEndpoints(string deviceInstance) =>
-        ReadEndpointStates().Where(entry => entry.Endpoint.Key?.VirtualChannel is not null &&
+        ReadEndpointStates().Where(entry => SupportsVisibility(entry.Endpoint.Key) &&
             string.Equals(UsbInstance(entry.Endpoint), deviceInstance, StringComparison.OrdinalIgnoreCase)).ToArray();
 
     private static List<VirtualEndpointState> ReadEndpointStates()
@@ -132,13 +132,15 @@ internal sealed class WindowsEndpointAccess : IAudioEndpointAccess, IEndpointVis
 
     private static bool IsCurrentEndpoint(IMMDevice device, AudioEndpoint endpoint, out uint state) =>
         device.GetState(out state) >= 0 &&
-        (state == (uint)EndpointState.Active || state == (uint)EndpointState.Disabled && endpoint.Key?.VirtualChannel is not null) &&
+        (state == (uint)EndpointState.Active || state == (uint)EndpointState.Disabled && SupportsVisibility(endpoint.Key)) &&
         endpoint.Key is { } key && Read(device, endpoint.Id) is { } current && current.Key == key &&
         current.PinPath == endpoint.PinPath && current.InstancePath == endpoint.InstancePath;
 
+    private static bool SupportsVisibility(EndpointKey? key) => key is { IsStreamMix: true } or { VirtualChannel: not null };
+
     public int SetVisibility(AudioEndpoint endpoint, bool visible)
     {
-        if (endpoint.Key?.VirtualChannel is null) return InvalidArgument;
+        if (!SupportsVisibility(endpoint.Key)) return InvalidArgument;
         var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumerator();
         try
         {

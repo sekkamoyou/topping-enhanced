@@ -8,6 +8,8 @@ public sealed record PlaybackBus(bool Daw = false, string Alias = "");
 
 public sealed record PlaybackState(PlaybackChannel[] Channels, FaderState[] Masters, PlaybackBus[]? Buses = null)
 {
+    public StreamMixState StreamMix { get; init; } = StreamMixState.Default(Channels?.Length ?? 0);
+
     public const int BusCount = 4;
     public const int SliderFloorDb = -60;
     public const int SliderCeilingDb = 12;
@@ -25,7 +27,7 @@ public sealed record PlaybackState(PlaybackChannel[] Channels, FaderState[] Mast
         int bus = FirstVirtualBus();
         var result = Enumerable.Range(0, count).Select(i => i < Channels.Length ? Channels[i] :
             new PlaybackChannel(DefaultNames[i], bus, FaderState.Unity, LoopbackEnabled: false, Loopback: FaderState.Unity)).ToArray();
-        return this with { Channels = result };
+        return this with { Channels = result, StreamMix = StreamMix.WithPairCount(count) };
     }
 
     public static int SplitBus(int index, int count) => count == VirtualChannels.DefaultVirtualPairs
@@ -95,7 +97,7 @@ public sealed record PlaybackState(PlaybackChannel[] Channels, FaderState[] Mast
                 Buses.Any(bus => bus is null || bus.Alias is null || bus.Alias.Length != 0 && !ChannelName.IsValid(bus.Alias))) ||
             Channels.Any(c => c is null || !ChannelName.IsValid(c.Name) || c.Bus is < -1 or >= BusCount ||
                 IsDaw(c.Bus) || !MixerState.IsValidFader(c.Gain) || !MixerState.IsValidFader(c.Loopback)) ||
-            Masters.Any(gain => !MixerState.IsValidFader(gain)))
+            Masters.Any(gain => !MixerState.IsValidFader(gain)) || StreamMix?.IsValid(Channels.Length) != true)
             throw new InvalidDataException("The channel configuration contains an invalid route, name, or fader value.");
     }
 }

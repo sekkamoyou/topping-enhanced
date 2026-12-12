@@ -40,11 +40,20 @@ public partial class MainWindow : Window
     private StatusNotice? notice;
     private sealed record ChannelView(Border Card, FaderControl Fader, LedMeter Meter, TextBlock EndpointTag, Button Remove);
     private sealed record DawView(Border Card, ContentControl Lock, InlineEndpointName Title);
-    private sealed record BusView(Grid Lane, StackPanel Cards, TextBlock Count, TextBlock Path, ToolTip RouteTip,
+    private sealed record BusView(Grid Lane, StackPanel Cards, TextBlock Count, TextBlock Path, ToolTip RouteTip, Border Subtitle,
         InlineEndpointName Title, Button Options, Button Slot, ScrollViewer ChannelList, FaderControl Master, LedMeter Meter, DockPanel Body, DawView Daw);
     private sealed record Frame(string? Version, PlaybackState? Read, bool Applied, bool Metering, PlaybackMeters? Meters,
-        RouteWeight[]? Map, Exception? Error = null, bool[]? Isolation = null, string? MeteringError = null);
+        RouteWeight[]? Map, Exception? Error = null, bool[]? Isolation = null, string? MeteringError = null,
+        bool StreamMixAvailable = false);
+    private sealed record StreamSend(TextBlock Name, FaderControl Fader);
+    private sealed record StreamView(FaderControl Master, LedMeter Meter, TextBlock EndpointStatus, ScrollViewer Sends,
+        Dictionary<int, StreamSend> Channels);
     private readonly Dictionary<int, ChannelView> channels = [];
+    private StreamView? streamView;
+    private bool streamMixAvailable;
+    private readonly StreamEndpointConfirmation streamEndpoint = new();
+    private bool streamPreferencesDirty;
+    private Action<ChannelConfiguration>? previewStreamPersistence;
     private bool rebuilding;
     private readonly BusView[] buses = new BusView[PlaybackState.BusCount];
     private readonly DispatcherTimer? timer;
@@ -112,6 +121,7 @@ public partial class MainWindow : Window
     private bool allToFirstBus;
 
     private bool CanEditDsp => online && !readOnly && !changingPairs;
+    private bool UsesWindowsStreamEndpoint => !readOnly && !preview && !mock;
 
     public MainWindow(bool mock = false, bool preview = false, bool readOnly = false, string? previewLanguage = null,
         int previewPairs = VirtualChannels.DefaultVirtualPairs)
@@ -147,6 +157,7 @@ public partial class MainWindow : Window
         state = preview ? PreviewState(previewPairs).WithPairCount(VirtualChannels.MaxVirtualPairs) : config.Playback;
         applied = state;
         provisionedPairs = state.Channels.Length;
+        streamMixAvailable = preview && previewPairs == VirtualChannels.MaxVirtualPairs;
         online = preview;
         hardware = new HardwareWorkspaceView(this, mock, preview, readOnly, Notify, LayoutChanged, HardwareDisconnected,
             VisibleSlots, slot => IsVisibleSlot(slot) ? state.Channels[slot] : null, UpdateChannel, () => CanEditDsp, bus => !state.IsDaw(bus) || dawIsolated[bus],
@@ -189,6 +200,10 @@ public partial class MainWindow : Window
     private void BuildMixerView()
     {
         channels.Clear();
+        streamView = null;
+        StreamHost.Child = null;
+        StreamHost.Visibility = Visibility.Collapsed;
+        StreamDividerColumn.Width = StreamColumn.Width = new GridLength(0);
         HardwareHost.Content = hardware.Root;
         BusGrid.Children.Clear();
         BusGrid.ColumnDefinitions.Clear();
@@ -239,11 +254,26 @@ public partial class MainWindow : Window
     private void UpdateMixerSpacing()
     {
         bool compact = WindowContent.ActualHeight is > 0 and < 700;
-        foreach (var bus in buses)
+        bool narrowStream = streamView is not null && WindowContent.ActualWidth is > 0 and < 1240;
+        StreamColumn.Width = streamView is null ? new GridLength(0) :
+            new GridLength(narrowStream ? .84 : 1, GridUnitType.Star);
+        for (int i = 0; i < buses.Length; i++)
         {
+            var bus = buses[i];
+            // With Stream Mix visible, share only the height that routing text or a status needs.
+            bus.Subtitle.Height = streamView is null ? 32 : double.NaN;
             bus.Master.Root.Margin = new Thickness(0, compact ? 2 : 13, 0, 0);
             bus.Meter.Margin = new Thickness(0, 8, 0, compact ? 3 : 14);
             bus.Body.Margin = new Thickness(0, compact ? 4 : 14, 0, 0);
+            var column = (Border)bus.Lane.Parent;
+            double gap = narrowStream ? 5 : 18;
+            column.Padding = new Thickness(i == 0 ? 0 : gap, 16, i == buses.Length - 1 ? (streamView is null ? 0 : gap) : gap, 20);
+        }
+        if (streamView is { } stream)
+        {
+            stream.Master.Root.Margin = new Thickness(0, compact ? 2 : 13, 0, 0);
+            stream.Meter.Margin = new Thickness(0, 8, 0, compact ? 3 : 14);
+            stream.Sends.Margin = new Thickness(0, compact ? 4 : 14, 0, 0);
         }
     }
 
@@ -358,6 +388,22 @@ public partial class MainWindow : Window
     internal ContextMenu QaBusMenu() => ToggleMenu(buses[3].Options, () => BusMenu(3, buses[3].Options));
     internal Button QaModeButton => ModeButton;
     internal Button QaSettingsButton => SettingsButton;
+    internal ContextMenu QaSettingsMenu() => BuildSettingsMenu();
+    internal StreamMixState QaStreamMix => state.StreamMix;
+    internal void QaObserveStreamPersistence(Action<ChannelConfiguration> save)
+    {
+        if (!preview) throw new InvalidOperationException("A preview window is required.");
+        previewStreamPersistence = save;
+    }
+    internal FrameworkElement QaStreamMixPane => StreamHost;
+    internal void QaShowStreamMix()
+    {
+        if (!preview || !streamMixAvailable) throw new InvalidOperationException("A full preview pool is required.");
+        QaEnableDaw();
+        state = state with { StreamMix = state.StreamMix.WithSend(0, new(-6, false)).WithSend(1, new(2, false)) with { Enabled = true } };
+        Render();
+        if (lastMeters is { } levels) PushMeters(levels with { StreamMix = PreviewLevel(-14) });
+    }
     internal ToggleButton QaProtectionButton => hardware.ProtectionButton;
     internal bool QaHasIcon => Icon is not null && CaptionIconImage.Source == Icon;
     internal FrameworkElement QaFirstPlaybackCard => channels.Values.First().Card;
@@ -486,8 +532,8 @@ public partial class MainWindow : Window
         route.ToolTip = routeTip;
         Put(route, routeIcon);
         Put(route, path, 1);
-        var subtitle = new Border { Height = 32, Child = route };
-        header.Children.Add(subtitle);
+        var subtitle = new Border { Height = 32, MaxHeight = 32, Child = route };
+        header.Children.Add(MixerRouteBand(subtitle));
 
         var fader = new FaderControl(L10n.Format("BusMaster", Bus(index)), readingGap: 12);
         fader.Root.Margin = new Thickness(0, 13, 0, 0);
@@ -533,7 +579,105 @@ public partial class MainWindow : Window
         content.Children.Add(slot);
         content.Children.Add(list);
         Put(lane, content, row: 1);
-        return new(lane, flow, count, path, routeTip, busTitle, options, slot, list, fader, masterMeter, content, CreateDawCard(index));
+        return new(lane, flow, count, path, routeTip, subtitle, busTitle, options, slot, list, fader, masterMeter, content, CreateDawCard(index));
+    }
+
+    private static Grid MixerRouteBand(FrameworkElement content)
+    {
+        var band = new Grid();
+        band.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto, SharedSizeGroup = "MixerRoute" });
+        band.Children.Add(content);
+        return band;
+    }
+
+    private StreamView CreateStreamView()
+    {
+        var lane = new Grid();
+        lane.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        lane.RowDefinitions.Add(new RowDefinition());
+        var header = new StackPanel();
+        var title = Text(L10n.Text("StreamMixTitle"), 16, bold: true);
+        title.ToolTip = L10n.Text("StreamMixCaptureHint");
+        header.Children.Add(new Border { Height = 26, Child = title });
+        var endpointStatus = Text("", 11, "MutedTone");
+        endpointStatus.TextWrapping = TextWrapping.Wrap;
+        endpointStatus.LineHeight = 14;
+        endpointStatus.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+        endpointStatus.MaxHeight = 29;
+        endpointStatus.Margin = new Thickness(0, 3, 0, 0);
+        endpointStatus.Visibility = Visibility.Collapsed;
+        header.Children.Add(MixerRouteBand(endpointStatus));
+        var master = new FaderControl(L10n.Text("StreamMixMaster"), readingGap: 12);
+        Wire(master, () => streamMixAvailable && state.StreamMix.Enabled ? state.StreamMix.Master : null,
+            gain => SetStreamPreferences(state.StreamMix with { Master = gain }));
+        header.Children.Add(master.Root);
+        var meter = new LedMeter(segmentHeight: 6);
+        header.Children.Add(meter);
+        header.Children.Add(Divider());
+        Put(lane, header);
+        var list = new StackPanel();
+        var scroll = new ScrollViewer { Content = list, Style = (Style)FindResource("VirtualChannelList"),
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            CanContentScroll = false };
+        Accessible(scroll, L10n.Text("StreamMixSends"));
+        Put(lane, scroll, row: 1);
+
+        var sends = new Dictionary<int, StreamSend>();
+        foreach (int slot in VisibleSlots())
+        {
+            var card = CreateMixerCard();
+            card.Margin = new Thickness(0, 0, 0, 8);
+            var body = new StackPanel();
+            card.Child = body;
+            var name = Text("", 13, bold: true);
+            body.Children.Add(name);
+            var fader = new FaderControl(L10n.Format("StreamMixSend", Endpoint(slot)));
+            body.Children.Add(fader.Root);
+            Wire(fader, () => streamMixAvailable && state.StreamMix.Enabled && IsVisibleSlot(slot) ? state.StreamMix.Sends[slot] : null,
+                gain => SetStreamPreferences(state.StreamMix.WithSend(slot, gain)));
+            list.Children.Add(card);
+            sends.Add(slot, new(name, fader));
+        }
+        if (list.Children.Count == 0) list.Children.Add(Text(L10n.Text("StreamMixEmpty"), 12, "MutedTone"));
+        StreamHost.Child = lane;
+        return new(master, meter, endpointStatus, scroll, sends);
+    }
+
+    private void RenderStreamMix()
+    {
+        bool show = streamMixAvailable && state.StreamMix.Enabled;
+        bool structureChanged = show != (streamView is not null);
+        if (structureChanged)
+        {
+            streamView = show ? CreateStreamView() : null;
+            if (!show) StreamHost.Child = null;
+            StreamHost.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            StreamDividerColumn.Width = new GridLength(show ? 1 : 0);
+            UpdateMixerSpacing();
+        }
+        if (streamView is not { } stream) return;
+        RenderStreamEndpointStatus(stream.EndpointStatus, streamEndpoint, UsesWindowsStreamEndpoint);
+        stream.Master.Display(state.StreamMix.Master);
+        stream.Master.Root.IsEnabled = CanEditDsp;
+        stream.Meter.Push(lastMeters?.StreamMix ?? StereoLevel.Quiet);
+        foreach (var (slot, send) in stream.Channels)
+        {
+            send.Name.Text = EndpointName(EndpointKey.VirtualPlayback(slot));
+            send.Name.ToolTip = send.Name.Text;
+            send.Fader.Display(state.StreamMix.Sends[slot]);
+            send.Fader.Root.IsEnabled = CanEditDsp;
+        }
+    }
+
+    internal static void RenderStreamEndpointStatus(TextBlock status, StreamEndpointConfirmation endpoint, bool verifyEndpoint)
+    {
+        bool failed = endpoint.Warning is not null;
+        bool checking = verifyEndpoint && !endpoint.Ready;
+        status.Visibility = failed || checking ? Visibility.Visible : Visibility.Collapsed;
+        status.Text = failed ? L10n.Text("StreamMixEndpointProblem") :
+            checking ? L10n.Text("StreamMixEndpointChecking") : "";
+        status.ToolTip = failed ? L10n.Text(endpoint.Warning!) : checking ? status.Text : null;
+        status.Foreground = Tone(failed ? "AmberTone" : "MutedTone");
     }
 
     private Border CreateMixerCard() => new() { Style = (Style)FindResource("MixerCard") };
@@ -759,6 +903,7 @@ public partial class MainWindow : Window
                 daw.Lock.Content = dawIsolated[i] ? L10n.Text("DawLocked") : L10n.Text("VerifyIsolation");
                 daw.Lock.Foreground = Tone(dawIsolated[i] ? "TextTone" : "AmberTone");
             }
+            RenderStreamMix();
             foreach (var editor in nameEditors) editor.RefreshName();
             LayoutChanged();
         }
@@ -863,7 +1008,8 @@ public partial class MainWindow : Window
     private static bool HasDistinctName(string name, string hardwareLabel) =>
         !string.Equals(name, hardwareLabel, StringComparison.OrdinalIgnoreCase);
 
-    private bool CanRename(EndpointKey key) => !readOnly && !closing && !changingPairs && !applyingNames && !renaming.Contains(key);
+    private bool CanRename(EndpointKey key) =>
+        !key.IsStreamMix && !readOnly && !closing && !changingPairs && !applyingNames && !renaming.Contains(key);
     private bool CanEditName(EndpointKey key) => CanRename(key) && (key.VirtualChannel is not int slot ||
         CanRename(EndpointKey.VirtualPlayback(slot)) && CanRename(EndpointKey.VirtualCapture(slot)));
 
@@ -946,7 +1092,13 @@ public partial class MainWindow : Window
     private bool SaveConfig()
     {
         if (readOnly) return false;
-        try { store?.Save(config); return true; }
+        try
+        {
+            if (store is not null) store.Save(config);
+            else if (preview) previewStreamPersistence?.Invoke(config);
+            streamPreferencesDirty = false;
+            return true;
+        }
         catch (Exception error) when (Expected(error))
         {
             Report("ConfigSaveFailed", error);
@@ -967,7 +1119,7 @@ public partial class MainWindow : Window
         var model = state;
         var desiredSlots = config.VisibleSlots(VirtualChannels.MaxVirtualPairs);
         var visibleSlots = VisibleSlots();
-        var requested = VirtualChannels.ForDriver(model, provisionedPairs, visibleSlots);
+        var requested = ForDevice(model, visibleSlots);
         var baseline = applied;
         bool layout = applyLayout;
         bool preset = applyPreset;
@@ -990,9 +1142,12 @@ public partial class MainWindow : Window
             if (closing) return;
             bool wasOnline = online;
             int previousPairs = provisionedPairs;
+            bool availabilityChanged = streamMixAvailable != frame.StreamMixAvailable;
+            streamMixAvailable = frame.StreamMixAvailable;
+            if (availabilityChanged && !streamMixAvailable) ResetStreamEndpoint(resetOrdinary: true);
             var previousSlots = appliedSlots;
             online = frame.Version is not null;
-            if (wasOnline && !online) _ = endpointVisibility.StopAsync();
+            if (wasOnline && !online && !availabilityChanged) ResetStreamEndpoint(resetOrdinary: true);
             meterEnabled = frame.Metering;
             SetConnection(frame.Version);
             if (online && !wasOnline)
@@ -1047,7 +1202,7 @@ public partial class MainWindow : Window
                 config = config.EnsurePairs(provisionedPairs);
                 var actual = WithCurrentAliases(WithCurrentNames(read));
                 appliedSlots = desiredSlots.Where(slot => slot < provisionedPairs).ToArray();
-                applied = readOnly ? actual : VirtualChannels.ForDriver(actual, provisionedPairs, appliedSlots);
+                applied = readOnly ? actual : ForDevice(actual, appliedSlots);
                 if (!wasOnline || !HasDspChanges(state, model))
                 {
                     var retained = state.WithPairCount(Math.Max(state.Channels.Length, provisionedPairs));
@@ -1059,12 +1214,14 @@ public partial class MainWindow : Window
                     };
                     DisplayPlayback(shown);
                 }
-                if (awaitingPoolUpgrade && provisionedPairs == VirtualChannels.MaxVirtualPairs)
+                if (awaitingPoolUpgrade && streamMixAvailable)
                 {
                     awaitingPoolUpgrade = false;
                     Notify("VirtualPairApplied", provisionedPairs);
                 }
-                if (activityPending && !HasDspChanges(applied, VirtualChannels.ForDriver(state, provisionedPairs, VisibleSlots())))
+                if (state.StreamMix.Enabled && !streamMixAvailable && !awaitingPoolUpgrade && notice is null)
+                    Notify("StreamMixUnavailable");
+                if (activityPending && !HasDspChanges(applied, ForDevice(state, VisibleSlots())))
                     activityPending = false;
                 if (!readOnly && !frame.Metering && notice is null)
                     Notify("MeterOffNotice");
@@ -1080,7 +1237,10 @@ public partial class MainWindow : Window
                 {
                     bool changedLayout = preset || layout || RolesChanged(baseline, requested) ||
                         baseline.Channels.Where((channel, i) => channel.Bus != requested.Channels[i].Bus).Any();
-                    var saved = WithCurrentAliases(WithCurrentNames(model));
+                    var saved = WithCurrentAliases(WithCurrentNames(model)) with
+                    {
+                        StreamMix = config.Playback.WithPairCount(model.Channels.Length).StreamMix
+                    };
                     if (config.HasLayout && !changedLayout && !activityChanged)
                         saved = saved with { Channels = saved.Channels.Select((c, i) =>
                             c with { Bus = saved.VirtualDestination(config.Playback.Channels[i].Bus) }).ToArray() };
@@ -1090,8 +1250,8 @@ public partial class MainWindow : Window
                 if (preset && !applyingNames) Notify("PresetApplied");
             }
             else if (!online && wasOnline) Render(organize: true);
-            if (isolationChanged && frame.Read is null) Render();
-            if (frame.Metering && notice?.Key == "MeterOffNotice") Notify("");
+            if (availabilityChanged || isolationChanged && frame.Read is null) Render();
+            if (frame.Metering && notice?.Key is "MeterOffNotice" or "DspMeterUnavailable") Notify("");
             PushMeters(frame.Meters);
             if (frame.Map is { } weights)
             {
@@ -1099,23 +1259,48 @@ public partial class MainWindow : Window
                 if (mapKernel is not null) mapKernel.Text = FormatMap(weights);
             }
             // Publish visibility only after the DSP exchange has applied the corresponding routes.
-            bool reconcileAll = !wasOnline || provisionedPairs != previousPairs || preset && frame.Applied;
-            if (online && backend?.InstanceId is { } instance &&
-                (reconcileAll || !appliedSlots.SequenceEqual(previousSlots) || LoopbackSelectionChanged(baseline, applied)))
-                _ = SyncEndpointVisibilityAsync(instance, applied, appliedSlots, reconcileAll);
+            bool reconcileAll = !wasOnline || provisionedPairs != previousPairs || availabilityChanged || preset && frame.Applied;
+            bool ordinarySync = reconcileAll || !appliedSlots.SequenceEqual(previousSlots) || LoopbackSelectionChanged(baseline, applied);
+            bool syncStream = UsesWindowsStreamEndpoint && streamMixAvailable && model.StreamMix.Enabled == state.StreamMix.Enabled &&
+                (reconcileAll || streamEndpoint.IsDue(Environment.TickCount64) || (ordinarySync && streamEndpoint.Pending));
+            if (!exiting && online && backend?.InstanceId is { } instance && (ordinarySync || syncStream))
+            {
+                StreamEndpointConfirmation.Request? streamRequest = syncStream ? streamEndpoint.Begin(model.StreamMix.Enabled) : null;
+                _ = SyncEndpointVisibilityAsync(instance, applied, appliedSlots, reconcileAll, ordinarySync, streamRequest);
+            }
             if (online && !wasOnline) _ = ReadEndpointNames();
         }
         finally { exchange = null; }
     }
 
-    private async Task SyncEndpointVisibilityAsync(string instance, PlaybackState playback, int[] slots, bool reconcileAll)
+    private async Task SyncEndpointVisibilityAsync(string instance, PlaybackState playback, int[] slots, bool reconcileAll,
+        bool ordinarySync, StreamEndpointConfirmation.Request? streamRequest)
     {
-        if (endpoints is null || readOnly || preview || mock) return;
+        if (endpoints is null || !UsesWindowsStreamEndpoint) return;
         int epoch = connectionEpoch;
-        var captures = await endpointVisibility.Schedule(instance, playback, slots, reconcileAll);
-        foreach (var key in captures)
+        var syncResult = await endpointVisibility.SynchronizeAsync(instance, playback, slots, reconcileAll,
+            streamRequest?.Visible == true, streamRequest.HasValue, !ordinarySync, streamRequest?.ObserveOnly == true);
+        if (epoch != connectionEpoch || !online || closing || changingPairs || exiting) return;
+        bool wasReady = streamEndpoint.Ready;
+        string? previousWarning = streamEndpoint.Warning;
+        if (streamRequest is { } request && request.Visible == state.StreamMix.Enabled &&
+            streamEndpoint.Complete(request, syncResult, Environment.TickCount64, out bool logFailure))
         {
-            if (epoch != connectionEpoch || !online || closing || changingPairs) return;
+            if (logFailure)
+            {
+                string status = syncResult.VisibilityHResult is int code ? $" (HRESULT 0x{code:X8})" : "";
+                CrashLog.Write("Windows Stream Mix visibility", $"{(request.Visible ? "Show" : "Hide")}: {syncResult.StreamIssue ?? "unconfirmed"}{status}; retry scheduled.");
+            }
+            if (streamEndpoint.Warning is { } warning)
+            {
+                if (notice is null || IsStreamEndpointNotice(notice.Key)) Notify(warning);
+            }
+            else ClearStreamEndpointNotice();
+            if (wasReady != streamEndpoint.Ready || previousWarning != streamEndpoint.Warning) Render();
+        }
+        foreach (var key in syncResult.EnabledCaptures)
+        {
+            if (epoch != connectionEpoch || !online || closing || changingPairs || exiting) return;
             if (key.VirtualChannel is not int slot || !IsVisibleSlot(slot) || !state.Channels[slot].LoopbackEnabled ||
                 !config.ApplyNameOnEnable(key) || !CanRename(key)) continue;
 
@@ -1140,8 +1325,19 @@ public partial class MainWindow : Window
         !before.Channels.Select(channel => channel.LoopbackEnabled)
             .SequenceEqual(after.Channels.Select(channel => channel.LoopbackEnabled));
 
+    private PlaybackState ForDevice(PlaybackState playback, int[] slots) =>
+        ProjectForDevice(playback, provisionedPairs, slots, streamMixAvailable, !UsesWindowsStreamEndpoint || streamEndpoint.Ready);
+
+    internal static PlaybackState ProjectForDevice(PlaybackState playback, int pairs, int[] slots, bool available, bool endpointReady)
+    {
+        var projected = VirtualChannels.ForDriver(playback, pairs, slots);
+        return available && endpointReady ? projected : projected with { StreamMix = projected.StreamMix with { Enabled = false } };
+    }
+
     private static bool HasDspChanges(PlaybackState before, PlaybackState after) =>
         before.Channels.Length != after.Channels.Length || RolesChanged(before, after) || !before.Masters.SequenceEqual(after.Masters) ||
+        before.StreamMix.Enabled != after.StreamMix.Enabled || before.StreamMix.Master != after.StreamMix.Master ||
+        !before.StreamMix.Sends.SequenceEqual(after.StreamMix.Sends) ||
         before.Channels.Where((old, i) => old with { Name = after.Channels[i].Name } != after.Channels[i]).Any();
 
     private static bool RolesChanged(PlaybackState before, PlaybackState after) =>
@@ -1163,7 +1359,8 @@ public partial class MainWindow : Window
             bool newConnection = routing is null;
             if (newConnection)
             {
-                backend = previewDevice?.Invoke() ?? (mock || preview ? new MockMixerBackend(requested.Channels.Length)
+                backend = previewDevice?.Invoke() ?? (mock ? new MockMixerBackend(VirtualChannels.MaxVirtualPairs, streamMix: true)
+                    : preview ? new MockMixerBackend(requested.Channels.Length, streamMix: streamMixAvailable)
                     : new LiveTusbMixerBackend(readOnly: readOnly));
                 routing = new PlaybackRouting(backend);
                 nextIsolationRead = 0;
@@ -1174,7 +1371,14 @@ public partial class MainWindow : Window
             // A stale UI edit cannot be replayed into a newly opened connection.
             PlaybackState? read = newConnection || sync ? router.Read(model) : null;
             if (newConnection && !readOnly && read is not null)
-                read = router.RestoreActiveLoopbacks(read, model, desiredSlots);
+            {
+                // Clear stale routes first. Windows visibility is reconciled after this exchange
+                // and the live send levels are applied only after the endpoint is confirmed.
+                var restore = UsesWindowsStreamEndpoint
+                    ? model with { StreamMix = model.StreamMix with { Enabled = false } }
+                    : model;
+                read = router.RestoreActiveLoopbacks(read, restore, desiredSlots);
+            }
             bool didApply = apply && !newConnection && !sync;
             if (didApply) router.ApplyChanges(baseline, requested, layout, preset);
             if (!readOnly && (newConnection || activityChanged))
@@ -1195,7 +1399,7 @@ public partial class MainWindow : Window
                 lastMapRead = now;
             }
             return new(driver.DriverVersion, read, didApply, meteringActive, meters, weights,
-                Isolation: isolation, MeteringError: meteringError);
+                Isolation: isolation, MeteringError: meteringError, StreamMixAvailable: router.StreamMixAvailable);
         }
         catch (Exception error) when (Expected(error))
         {
@@ -1216,6 +1420,7 @@ public partial class MainWindow : Window
             buses[i].Meter.Push(level);
         }
         hardware.PushLoopbackMeters(levels?.Loopbacks);
+        streamView?.Meter.Push(levels?.StreamMix ?? StereoLevel.Quiet);
     }
 
     private void SetConnection(string? version)
@@ -1295,6 +1500,9 @@ public partial class MainWindow : Window
             menu.Items.Add(restore);
         }
     }
+
+    private bool CanExpandDriverPool => CanEditDsp && !closing && !exiting && !applyingNames && renaming.Count == 0 &&
+        UsesWindowsStreamEndpoint && provisionedPairs < VirtualChannels.MaxVirtualPairs;
 
     private async Task ExpandDriverPoolAsync()
     {
@@ -1426,6 +1634,18 @@ public partial class MainWindow : Window
         menu.CustomPopupPlacementCallback = (popup, target, _) =>
             [new(new Point(target.Width - popup.Width, target.Height), PopupPrimaryAxis.Horizontal)];
         Item(menu, L10n.Text("RoutingMap"), ShowRoutingMap);
+        var stream = new MenuItem { Header = L10n.Text("StreamMixSetting"), IsCheckable = true, IsChecked = state.StreamMix.Enabled,
+            IsEnabled = CanEditDsp && (streamMixAvailable || state.StreamMix.Enabled || CanExpandDriverPool),
+            ToolTip = L10n.Text(!streamMixAvailable ? "StreamMixUnavailable" : streamEndpoint.Warning ?? "StreamMixHelp") };
+        stream.Click += async (_, _) =>
+        {
+            await ToggleStreamMixAsync();
+            stream.IsChecked = state.StreamMix.Enabled;
+        };
+        ToolTipService.SetShowOnDisabled(stream, true);
+        menu.Items.Add(stream);
+        if (!streamMixAvailable && state.StreamMix.Enabled && CanExpandDriverPool)
+            Item(menu, L10n.Text("StreamMixUpgrade"), () => _ = ExpandDriverPoolAsync());
         Item(menu, L10n.Text("ExportPresetMenu"), ExportPreset);
         Item(menu, L10n.Text("ImportPresetMenu"), () => _ = ImportPresetAsync(), CanEditDsp && !applyingNames && renaming.Count == 0);
         var restore = new MenuItem { Header = L10n.Text("RestoreWindowsNames") };
@@ -1480,6 +1700,49 @@ public partial class MainWindow : Window
         menu.Items.Add(MenuSeparator());
         Item(menu, L10n.Text("Quit"), () => _ = ExitAsync());
         return menu;
+    }
+
+    private static bool IsStreamEndpointNotice(string key) => key is "StreamMixEndpointUnavailable" or "StreamMixHideFailed";
+
+    private void ClearStreamEndpointNotice()
+    {
+        if (notice is { } current && IsStreamEndpointNotice(current.Key)) Notify("");
+    }
+
+    private void ResetStreamEndpoint(bool resetOrdinary = false)
+    {
+        streamEndpoint.Reset();
+        _ = endpointVisibility.StopAsync(reconcileAll: resetOrdinary);
+        ClearStreamEndpointNotice();
+    }
+
+    private void SetStreamPreferences(StreamMixState mix)
+    {
+        if (!CanEditDsp || closing) return;
+        var updated = state with { StreamMix = mix };
+        SetState(updated);
+        if (state != updated) return;
+
+        // Save the user's send settings even if the device disconnects before the next exchange.
+        config = config.EnsurePairs(mix.Sends.Length);
+        var saved = mix with { Sends = [.. mix.Sends, .. config.Playback.StreamMix.Sends.Skip(mix.Sends.Length)] };
+        config = config with { Playback = config.Playback with { StreamMix = saved } };
+        streamPreferencesDirty = true;
+        SaveConfig();
+    }
+
+    private async Task ToggleStreamMixAsync()
+    {
+        if (!CanEditDsp) return;
+        bool enabled = !state.StreamMix.Enabled;
+        if (enabled && !streamMixAvailable)
+        {
+            if (CanExpandDriverPool) await ExpandDriverPoolAsync();
+            return;
+        }
+        if (UsesWindowsStreamEndpoint) ResetStreamEndpoint();
+        if (!enabled && !streamMixAvailable && notice?.Key == "StreamMixUnavailable") Notify("");
+        SetStreamPreferences(state.StreamMix with { Enabled = enabled });
     }
 
     private void ShowRoutingMap()
@@ -1588,6 +1851,7 @@ public partial class MainWindow : Window
             var imported = PortablePreset.Import(file, config, out int importedPairs);
             store?.Save(imported);
             config = imported;
+            streamPreferencesDirty = false;
             QueuePreset(imported.Playback);
             if (endpoints is null) return;
             var keys = PortablePreset.WindowsNameKeys(imported, importedPairs, provisionedPairs);
@@ -1622,7 +1886,9 @@ public partial class MainWindow : Window
         Array.Clear(dawIsolated);
         SetModeLabel(false);
         activityPending = true;
+        if (playback.StreamMix.Enabled != state.StreamMix.Enabled && UsesWindowsStreamEndpoint) ResetStreamEndpoint();
         DisplayPlayback(playback.WithPairCount(Math.Max(playback.Channels.Length, provisionedPairs)));
+        if (playback.StreamMix.Enabled && !streamMixAvailable) Notify("StreamMixUnavailable");
     }
 
     private void ApplyLegacyPreset(MixerState legacy)
@@ -1632,6 +1898,7 @@ public partial class MainWindow : Window
         var playback = WithCurrentNames(input with
         {
             Buses = state.Buses,
+            StreamMix = state.WithPairCount(input.Channels.Length).StreamMix,
             Channels = input.Channels.Select(channel => channel with { Bus = state.VirtualDestination(channel.Bus) }).ToArray()
         });
         config = config.SaveActivePlayback(playback) with
@@ -1736,6 +2003,7 @@ public partial class MainWindow : Window
         if (exiting || changingPairs) return;
         exiting = true;
         timer?.Stop();
+        _ = endpointVisibility.StopAsync();
         hardware.Disarm();
         try
         {
@@ -1746,9 +2014,10 @@ public partial class MainWindow : Window
             }
             var slots = VisibleSlots();
             if (CanEditDsp && (applyPreset || applyLayout || !appliedSlots.SequenceEqual(slots) ||
-                HasDspChanges(applied, VirtualChannels.ForDriver(state, provisionedPairs, slots)))) await ExchangeAsync();
+                HasDspChanges(applied, ForDevice(state, slots)))) await ExchangeAsync();
+            if (streamPreferencesDirty) SaveConfig();
             closing = true;
-            await endpointVisibility.WaitForIdleAsync();
+            await endpointVisibility.StopAsync();
             deviceNotifications?.Dispose();
             await hardware.DisposeAsync();
         }

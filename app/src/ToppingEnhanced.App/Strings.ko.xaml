@@ -214,4 +214,18 @@
     <system:String x:Key="Waiting">수신 대기</system:String>
     <system:String x:Key="WaitingForStatus">상태 수신 대기</system:String>
     <system:String x:Key="WorkspaceRead">TOPPING 작업 공간을 읽었습니다 · {0}</system:String>
+    <system:String x:Key="StreamMixTitle">Stream Mix</system:String>
+    <system:String x:Key="StreamMixSetting">스트림 믹스</system:String>
+    <system:String x:Key="StreamMixCaptureHint">OBS에서 오디오 입력 캡처 장치로 Stream Mix를 선택하세요.</system:String>
+    <system:String x:Key="StreamMixMaster">스트림 믹스 마스터</system:String>
+    <system:String x:Key="StreamMixSends">활성 채널별 스트림 믹스 전송</system:String>
+    <system:String x:Key="StreamMixSend">{0} 스트림 믹스 전송</system:String>
+    <system:String x:Key="StreamMixEmpty">활성 재생 채널이 없습니다</system:String>
+    <system:String x:Key="StreamMixHelp">OBS용 독립 스트림 믹스를 표시합니다. 새 전송은 음소거로 시작합니다.</system:String>
+    <system:String x:Key="StreamMixUnavailable">스트림 믹스를 사용하려면 드라이버에서 재생 12쌍과 녹음 13쌍이 감지되어야 합니다.</system:String>
+    <system:String x:Key="StreamMixUpgrade">스트림 믹스용 드라이버 풀 확장…</system:String>
+    <system:String x:Key="StreamMixEndpointUnavailable">Windows에서 스트림 믹스 녹음 장치를 찾지 못했거나 장치 상태 변경을 거부했습니다.</system:String>
+    <system:String x:Key="StreamMixEndpointProblem">녹음 장치를 사용할 수 없음</system:String>
+    <system:String x:Key="StreamMixEndpointChecking">Windows 녹음 장치 확인 중…</system:String>
+    <system:String x:Key="StreamMixHideFailed">Windows에서 스트림 믹스 녹음 장치를 숨기지 못했습니다. 스트림 믹스 전송은 음소거 상태입니다.</system:String>
 </ResourceDictionary>

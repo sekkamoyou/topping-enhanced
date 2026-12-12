@@ -8,7 +8,7 @@ namespace ToppingEnhanced.Core.Storage;
 
 public sealed class PortablePreset
 {
-    private const int CurrentVersion = 2;
+    private const int CurrentVersion = 3;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = true,
@@ -29,8 +29,20 @@ public sealed class PortablePreset
     }
     private sealed record Channel(int Bus, Level Gain, bool LoopbackEnabled, Level Loopback);
     private sealed record Bus(BusMode Mode, Level Master, string Alias);
+    private sealed record StreamMixProfile(bool Enabled, Level Master, Level[] Sends)
+    {
+        public static StreamMixProfile From(StreamMixState mix) =>
+            new(mix.Enabled, Level.From(mix.Master), mix.Sends.Select(Level.From).ToArray());
+
+        public StreamMixState ToState(int pairs)
+        {
+            if (Master is null || Sends?.Length != pairs || Sends.Any(send => send is null))
+                throw new InvalidDataException("Invalid Stream Mix settings.");
+            return new(Enabled, Master.ToFader(), Sends.Select(send => send.ToFader()).ToArray());
+        }
+    }
     private sealed record Profile(int Version, Channel[] VirtualChannels, Bus[] PlaybackBuses, Dictionary<string, string> EndpointNames,
-        int[]? ActiveVirtualSlots = null);
+        int[]? ActiveVirtualSlots = null, StreamMixProfile? StreamMix = null);
 
     public static IReadOnlyList<EndpointKey> EndpointKeys { get; } = KeysFor(VirtualChannels.DefaultVirtualPairs);
 
@@ -57,7 +69,7 @@ public sealed class PortablePreset
             Enumerable.Range(0, PlaybackState.BusCount).Select(i => new Bus(
                 playback.IsDaw(i) ? BusMode.DAW : BusMode.Mix, Level.From(playback.Masters[i]), playback.BusSettings(i).Alias)).ToArray(),
             KeysFor(playback.Channels.Length).ToDictionary(key => key.StorageKey, configuration.EndpointName),
-            configuration.VisibleSlots(playback.Channels.Length));
+            configuration.VisibleSlots(playback.Channels.Length), StreamMixProfile.From(playback.StreamMix));
         PresetStore.Write(Path.GetFullPath(path), profile, Json);
     }
 
@@ -68,7 +80,8 @@ public sealed class PortablePreset
         using var stream = File.OpenRead(path);
         if (stream.Length > 128 * 1024) throw new InvalidDataException("Preset file is too large.");
         var profile = JsonSerializer.Deserialize<Profile>(stream, Json);
-        if (profile is not { Version: 1 or CurrentVersion } || profile.VirtualChannels is not { } virtualChannels ||
+        if (profile is not { Version: 1 or 2 or CurrentVersion } || profile.VirtualChannels is not { } virtualChannels ||
+            (profile.Version == CurrentVersion) != (profile.StreamMix is not null) ||
             !VirtualChannels.ValidCount(virtualChannels.Length))
             throw new InvalidDataException("Invalid or unsupported preset.");
         importedPairs = virtualChannels.Length;
@@ -90,7 +103,10 @@ public sealed class PortablePreset
         var channels = profile.VirtualChannels.Select((c, i) => new PlaybackChannel(
             profile.EndpointNames[EndpointKey.VirtualPlayback(i).StorageKey], c.Bus, c.Gain.ToFader(),
             c.LoopbackEnabled, c.Loopback.ToFader())).ToArray();
-        var playback = new PlaybackState(channels, profile.PlaybackBuses.Select(b => b.Master.ToFader()).ToArray(), buses);
+        var playback = new PlaybackState(channels, profile.PlaybackBuses.Select(b => b.Master.ToFader()).ToArray(), buses)
+        {
+            StreamMix = profile.StreamMix?.ToState(importedPairs) ?? StreamMixState.Default(importedPairs)
+        };
         var result = current.SaveActivePlayback(playback) with { HasLayout = true, ActiveVirtualSlots = slots };
         foreach (var key in keys)
             result = result.WithLocalName(key, profile.EndpointNames[key.StorageKey]);

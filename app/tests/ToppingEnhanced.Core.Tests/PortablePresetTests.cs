@@ -100,7 +100,7 @@ public sealed class PortablePresetTests : IDisposable
             Assert.True(imported.IsNamePending(key));
         });
         using var json = JsonDocument.Parse(File.ReadAllText(PresetFile));
-        Assert.Equal(2, json.RootElement.GetProperty("version").GetInt32());
+        Assert.Equal(3, json.RootElement.GetProperty("version").GetInt32());
         Assert.Equal("DAW", json.RootElement.GetProperty("playbackBuses")[3].GetProperty("mode").GetString());
         Assert.False(json.RootElement.TryGetProperty("startWithWindows", out _));
     }
@@ -120,6 +120,7 @@ public sealed class PortablePresetTests : IDisposable
         var legacy = JsonNode.Parse(File.ReadAllText(PresetFile))!.AsObject();
         legacy["version"] = 1;
         legacy.Remove("activeVirtualSlots");
+        legacy.Remove("streamMix");
         File.WriteAllText(PresetFile, legacy.ToJsonString());
         Assert.Equal(new[] { 0, 1 }, PortablePreset.Import(PresetFile, config).VisibleSlots(12));
     }
