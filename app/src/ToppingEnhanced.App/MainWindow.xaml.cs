@@ -392,7 +392,7 @@ public partial class MainWindow : Window
     internal (string Label, string Toast, int Active, int Provisioned) QaDeviceStatus =>
         (ConnectionText.Text, NoticeText.Text, channels.Count, provisionedPairs);
     internal FrameworkElement PreviewCaptionBar => CaptionBar;
-    internal void SelectHardwareTab(int index) => hardware.SelectTab(index);
+    internal void SelectHardwareTab(HardwareTab tab) => hardware.SelectTab(tab);
     internal void SetHardwareExpanded(bool expanded) => hardware.Expand(expanded);
     internal Button QaAddChannelButton(int bus) => buses[bus].Slot;
     internal ScrollViewer QaChannelList(int bus) => buses[bus].ChannelList;
@@ -439,6 +439,8 @@ public partial class MainWindow : Window
     internal void QaAnalogIo(bool armed, bool linked = true, bool phantom = false) => hardware.PreviewAnalogIo(armed, linked, phantom);
     internal void QaMixStrips(bool armed) => hardware.PreviewMixStrips(armed);
     internal void QaHardware(HardwareSnapshot snapshot) => hardware.PreviewHardware(snapshot);
+    internal void QaHardwareOutputs() => hardware.PreviewOutputs();
+    internal void QaObserveOutputEdits(Func<HardwareEdit, HardwareSnapshot> apply) => hardware.ObservePreviewOutputEdits(apply);
     internal (Popup Input, Popup Pan) QaPopovers() => hardware.PreviewPopovers();
     internal Popup QaMixPan(int source) => hardware.PreviewMixPan(source);
     internal bool QaIsPopoverOpen(Button button) => hardware.PreviewPopoverIsOpen(button);

@@ -135,9 +135,17 @@ public sealed class ToppingE2x2OtgHardwareBackend : IHardwareControlBackend
             {
                 RequireArmed(authorization);
                 before = workspace;
-                if (edit.Section == HardwareSection.Output && edit.Field == HardwareField.LoopbackTap &&
-                    Enum.IsDefined((HardwareOutput)edit.Index) && observed.TryGetValue(OutputSource((HardwareOutput)edit.Index), out int source))
-                    loopbackSource = source;
+                if (edit.Section == HardwareSection.Output)
+                {
+                    var output = (HardwareOutput)edit.Index;
+                    if (!Enum.IsDefined(output) || edit.Side is < -1 or > 1 ||
+                        (edit.Field == HardwareField.LoopbackTap ? !IsLoopbackOutput(output) : edit.Bus != 0))
+                        throw new ArgumentOutOfRangeException(nameof(edit));
+                    if (output == HardwareOutput.Optical && (before is null || before.Outputs.Length <= edit.Index))
+                        throw new InvalidOperationException("Import a workspace with S/PDIF OUT before editing this output.");
+                    if (edit.Field == HardwareField.LoopbackTap && observed.TryGetValue(OutputSource(output), out int source))
+                        loopbackSource = source;
+                }
             }
 
             if (edit.Section == HardwareSection.Device && edit.Field is HardwareField.SampleRate or HardwareField.BufferSize)
@@ -219,23 +227,18 @@ public sealed class ToppingE2x2OtgHardwareBackend : IHardwareControlBackend
             };
             selector = InputSwitch((HardwareInput)edit.Index, control);
         }
-        else if (edit.Section == HardwareSection.Output && edit.Field == HardwareField.Source)
+        else if (edit.Section == HardwareSection.Output)
         {
-            if (!SourceIds.Contains(edit.Value)) throw new ArgumentOutOfRangeException(nameof(edit));
-            packet = new(OutputSource((HardwareOutput)edit.Index), edit.Value);
-            return true;
-        }
-        else if (edit.Section == HardwareSection.Output && edit.Index == (int)HardwareOutput.Main)
-        {
-            selector = edit.Field switch
+            var output = (HardwareOutput)edit.Index;
+            if (edit.Field == HardwareField.Source)
             {
-                HardwareField.PhoneGain => PhoneGain,
-                HardwareField.Headphones => 0x3701,
-                HardwareField.LineOut => 0x3703,
-                HardwareField.Aux => 0x3705,
-                _ => 0
-            };
-            if (selector == 0) return false;
+                if (!SupportsOutputSource(output) || !SourceIds.Contains(edit.Value)) throw new ArgumentOutOfRangeException(nameof(edit));
+                packet = new(OutputSource(output), edit.Value);
+                return true;
+            }
+            if (edit.Field != HardwareField.PhoneGain && !SupportsMainGate(edit.Field)) return false;
+            if (output != HardwareOutput.Main) throw new ArgumentOutOfRangeException(nameof(edit));
+            selector = edit.Field == HardwareField.PhoneGain ? PhoneGain : MainGate(edit.Field);
         }
         else return false;
 
@@ -279,12 +282,27 @@ public sealed class ToppingE2x2OtgHardwareBackend : IHardwareControlBackend
                 return PlanLoopbackTap(state, edit, loopbackSource);
             case HardwareSection.Output when edit.Field is HardwareField.Level or HardwareField.Link or HardwareField.Mute or HardwareField.Phase:
             {
-                HardwareStereo[] changed = [.. state.Outputs];
-                changed[edit.Index] = changed[edit.Index].Change(edit);
                 var output = (HardwareOutput)edit.Index;
-                if (edit.Field == HardwareField.Mute && edit.Side == -1)
-                    return (state with { Outputs = changed }, OutputPackets(changed[edit.Index], output));
-                return (state with { Outputs = changed }, Delta(OutputPackets(state.Outputs[edit.Index], output), OutputPackets(changed[edit.Index], output)));
+                if (!SupportsOutputGain(output) || edit.Index >= state.Outputs.Length ||
+                    edit.Field == HardwareField.Level && edit.Value != BoundOutputDb(output, edit.Value))
+                    throw new ArgumentOutOfRangeException(nameof(edit));
+                HardwareStereo[] changed = [.. state.Outputs];
+                var previous = changed[edit.Index];
+                bool physical = !IsLoopbackOutput(output);
+                // Vendor OUT56 handler 0x11BA20 sends both coefficients when linking.
+                bool linkPhysical = physical && edit is { Field: HardwareField.Link, Value: 1 };
+                var current = linkPhysical ? previous.LinkPhysicalOutput() : previous.Change(edit);
+                changed[edit.Index] = current;
+                var updated = state with { Outputs = changed };
+                bool bothSides = edit.Side == -1 || previous.Linked && edit.Field is HardwareField.Level or HardwareField.Mute;
+                var packets = OutputPackets(current, output);
+                if (edit.Field == HardwareField.Link) return (updated, linkPhysical ? packets : []);
+                // Saved zero gain cannot establish that the selected hardware channel is silent.
+                if (physical && edit is { Field: HardwareField.Mute, Value: 1 })
+                    return (updated, bothSides ? packets : [OutputPacket(current, output, edit.Side)]);
+                if (edit.Field == HardwareField.Mute && edit.Side == -1 || bothSides && previous != current)
+                    return (updated, packets);
+                return (updated, Delta(OutputPackets(previous, output), packets));
             }
             default: throw new ArgumentOutOfRangeException(nameof(edit));
         }
@@ -294,7 +312,7 @@ public sealed class ToppingE2x2OtgHardwareBackend : IHardwareControlBackend
         HardwareEdit edit, int? observedSource)
     {
         var output = (HardwareOutput)edit.Index;
-        if (output < HardwareOutput.Loopback12 || !Enum.IsDefined(output) || edit.Bus is < 0 or > 3 || edit.Value is < 0 or > 1)
+        if (!IsLoopbackOutput(output) || edit.Index >= state.Outputs.Length || edit.Bus is < 0 or > 3 || edit.Value is < 0 or > 1)
             throw new ArgumentOutOfRangeException(nameof(edit));
 
         int source = 7 + edit.Bus;
@@ -342,10 +360,13 @@ public sealed class ToppingE2x2OtgHardwareBackend : IHardwareControlBackend
     private static IEnumerable<HidMessage> OutputPackets(HardwareStereo strip, HardwareOutput output)
     {
         for (int side = 0; side < 2; side++)
-        {
-            var level = strip.Side(side);
-            yield return new(OutputGain(output, side), level.Muted ? 0 : LinearGain(level.Db, level.Phase));
-        }
+            yield return OutputPacket(strip, output, side);
+    }
+
+    private static HidMessage OutputPacket(HardwareStereo strip, HardwareOutput output, int side)
+    {
+        var level = strip.Side(side);
+        return new(OutputGain(output, side), level.Muted ? 0 : LinearGain(BoundOutputDb(output, level.Db), level.Phase));
     }
 
     private async ValueTask SendAsync(HidMessage message, long authorization, CancellationToken token)

@@ -79,6 +79,7 @@ public sealed class HardwareWorkspaceDisplayTests
             VerifyPairedInlineRename();
             VerifySavedHardwareFaderDisplay();
             StreamMixWpfTests.VerifyDeck();
+            HardwareOutputsWpfTests.VerifyDeck(snapshot);
             var window = new MainWindow(preview: true, previewLanguage: "ko");
             window.QaHardware(snapshot);
             var root = window.PreviewContent;
@@ -107,9 +108,7 @@ public sealed class HardwareWorkspaceDisplayTests
             AssertSettingsMenuAndProtection(window, deck);
             Assert.Equal(48000, Selected("샘플레이트"));
             Assert.Equal(256, Selected("ASIO 버퍼"));
-            Assert.Equal(11, Selected("Output 1+2 소스"));
-            Assert.Equal(7, Selected("Mobile OUT 소스"));
-            Assert.Equal([-6d, -3d, -4d, 0d], Levels().Select(slider => slider.Value).ToArray());
+            Assert.Equal([-6d, -3d], Levels().Select(slider => slider.Value).ToArray());
 
             var input = window.QaPopovers().Input;
             ToggleButton Setting(string name) => PopupChild<ToggleButton>(input, b => AutomationProperties.GetName(b) == name);
@@ -141,15 +140,22 @@ public sealed class HardwareWorkspaceDisplayTests
             Assert.True(phantom.IsChecked);
             input.IsOpen = false;
 
-            var ioMutes = Find<ToggleButton>().Where(b => Equals(b.Content, "M")).ToArray();
-            Assert.Equal([false, false, false, true], ioMutes.Select(b => b.IsChecked == true).ToArray());
-            var ioSolos = Find<ToggleButton>().Where(b => Equals(b.Content, "SOLO")).ToArray();
-            Assert.All(ioSolos, b => Assert.True(b.IsChecked));
+            var inputMutes = Find<ToggleButton>().Where(b => Equals(b.Content, "M")).ToArray();
+            Assert.Equal([false, false], inputMutes.Select(b => b.IsChecked == true).ToArray());
+            Assert.All(Find<ToggleButton>().Where(b => Equals(b.Content, "SOLO")), b => Assert.True(b.IsChecked));
+
+            window.SelectHardwareTab(HardwareTab.Outputs);
+            Layout();
+            Assert.Equal(11, Selected("Output 1+2 소스"));
+            Assert.Equal(7, Selected("Mobile OUT 소스"));
             foreach (var side in Find<ToggleButton>().Where(b => Equals(b.Content, "R"))) Click(side);
-            Assert.Equal(9, Levels()[2].Value);
-            Assert.Equal(-10, Levels()[3].Value);
-            Assert.Equal([false, true], ioMutes.Skip(2).Select(b => b.IsChecked == true).ToArray());
-            Assert.True(Assert.Single(Find<ToggleButton>(), b => Equals(b.Content, "+17 dBu")).IsChecked);
+            Assert.Equal(MaxPhysicalOutputDb, Levels()[0].Value);
+            Assert.Equal(-10, Levels()[1].Value);
+            Assert.Equal([false, true], Find<ToggleButton>().Where(b => Equals(b.Content, "M"))
+                .Take(2).Select(b => b.IsChecked == true).ToArray());
+            var highGain = Assert.Single(Find<ToggleButton>(), b => Equals(b.Content, "+17 dBu"));
+            Assert.True(highGain.IsChecked);
+            Assert.False(highGain.IsEnabled);
             Assert.Equal("73%", AutomationProperties.GetItemStatus(Assert.Single(Find<MonitorDial>())));
             var routedMixes = seed.Mixes.Select(mix => mix.Select(_ =>
                 new HardwareStereo(new(0, Muted: true), new(0, Muted: true), true)).ToArray()).ToArray();
@@ -193,7 +199,7 @@ public sealed class HardwareWorkspaceDisplayTests
                 Assert.Equal(unassigned, Assert.IsType<ToolTip>(routes[3].ToolTip).Content);
             }
 
-            window.SelectHardwareTab(1);
+            window.SelectHardwareTab(HardwareTab.Mixer);
             Layout();
             var segment = Assert.Single(Find<UniformGrid>(), b => AutomationProperties.GetName(b) == "Mix A–D 선택");
             var segmentTrack = Assert.IsType<Border>(segment.Parent);
@@ -233,7 +239,7 @@ public sealed class HardwareWorkspaceDisplayTests
                 }
             }
 
-            window.SelectHardwareTab(2);
+            window.SelectHardwareTab(HardwareTab.HardwareLoopback);
             Layout();
             Assert.Equal(8, Selected("Loopback 1+2 소스"));
             Assert.Equal(9, Selected("Loopback 3+4 소스"));
@@ -280,7 +286,7 @@ public sealed class HardwareWorkspaceDisplayTests
             for (int viewport = 0; viewport < 3; viewport++)
             {
                 var (width, height) = new[] { (1080, 640), (1320, 800), (2560, 1440) }[viewport];
-                window.SelectHardwareTab(0);
+                window.SelectHardwareTab(HardwareTab.Inputs);
                 window.QaHardware(snapshot);
                 Layout(width, height);
                 Assert.Equal(width, root.ActualWidth);
@@ -291,17 +297,10 @@ public sealed class HardwareWorkspaceDisplayTests
                 Assert.Equal(busFrame.ActualWidth - 48, buses.ActualWidth);
                 AssertMixerInsets(buses, busFrame);
                 Assert.Equal(268, deck.ActualHeight);
-                AssertMonitorStrip(Find<MonitorDial>());
                 AssertInputHeaderPills(deck);
-                Assert.Contains("Monitor Mix dial clearance", InteractivePreview.MeasureIoGainLayout(window));
-
-                var mainPicker = Assert.Single(Find<ComboBox>(), b => AutomationProperties.GetName(b) == "Output 1+2 소스");
-                Assert.StartsWith("라인/헤드폰 · ", Assert.IsType<string>(mainPicker.ToolTip));
-                var mobilePicker = Assert.Single(Find<ComboBox>(), b => AutomationProperties.GetName(b) == "Mobile OUT 소스");
-                Assert.All(new[] { mainPicker, mobilePicker }, picker =>
-                    Assert.DoesNotContain(((Grid)picker.Parent).Children.OfType<TextBlock>(), label => Grid.GetRow(label) > Grid.GetRow(picker)));
+                Assert.Contains("matching fader and meter width", InteractivePreview.MeasureInputGainLayout(window));
                 var rails = Levels();
-                Assert.Equal(4, rails.Length);
+                Assert.Equal(2, rails.Length);
                 Assert.All(rails, rail => Assert.Equal(rails[0].TranslatePoint(new Point(), deck).Y, rail.TranslatePoint(new Point(), deck).Y));
                 AssertLinkPill(Toggle("선택한 믹스의 아날로그 입력 스테레오 링크"), linked: false);
 
@@ -357,7 +356,7 @@ public sealed class HardwareWorkspaceDisplayTests
                 }
                 Assert.DoesNotContain(Descendants(buses).OfType<TextBlock>(), label => label.Text is "버스 마스터" or "DAW 출력");
                 AssertMuteGaps(buses, 10);
-                for (int tab = 0; tab < 4; tab++)
+                foreach (var tab in Enum.GetValues<HardwareTab>())
                 {
                     window.SelectHardwareTab(tab);
                     Layout(width, height);
@@ -365,27 +364,35 @@ public sealed class HardwareWorkspaceDisplayTests
                     Assert.Equal(busOrigin, buses.TranslatePoint(new Point(), root));
                     Assert.Equal(busHeight, buses.ActualHeight);
                     var body = Assert.Single(Find<Border>(), b => b.Child is ContentControl && b.ActualHeight == 224);
-                    if (tab == 3)
+                    if (tab == HardwareTab.VirtualLoopback)
                         Assert.Contains("Virtual Loopback 3×2", InteractivePreview.MeasureVirtualLoopbacks(window));
                     else
                     {
                         var columnFrame = Assert.Single(Descendants(body).OfType<Border>(), b => b.Padding == new Thickness(24, 0, 24, 0));
                         var columnGrid = Assert.Single(Descendants(columnFrame).OfType<Grid>(), grid =>
                             grid.Children.OfType<Border>().Count(border => border.Child is not null && border.Padding.Top == 16) ==
-                            new[] { 5, 6, 3 }[tab]);
+                            new[] { 2, 4, 6, 3 }[(int)tab]);
                         AssertMixerInsets(columnGrid, columnFrame);
                     }
-                    if (tab == 0) AssertHardwareTray(window, deck, width);
-                    AssertMuteGaps(body, new[] { 4, 6, 3, 6 }[tab]);
+                    AssertHardwareTray(window, deck, width);
+                    int tracks = new[] { 2, 3, 6, 3, 6 }[(int)tab];
+                    AssertMuteGaps(body, tracks);
                     var bodyMeters = Descendants(body).OfType<LedMeter>().ToArray();
-                    Assert.Equal(new[] { 4, 6, 3, 6 }[tab], bodyMeters.Length);
+                    Assert.Equal(tracks, bodyMeters.Length);
                     double Bottom(FrameworkElement element) => element.TranslatePoint(new Point(0, element.ActualHeight), body).Y;
-                    if (tab != 3)
+                    if (tab != HardwareTab.VirtualLoopback)
                     {
                         Assert.All(bodyMeters, meter => Assert.Equal(Bottom(bodyMeters[0]), Bottom(meter)));
                         Assert.All(bodyMeters, meter => Assert.True(Bottom(meter) <= body.ActualHeight - 22));
                     }
-                    if (tab == 1)
+                    if (tab == HardwareTab.Outputs)
+                    {
+                        AssertMonitorStrip(Find<MonitorDial>());
+                        Assert.Contains("Monitor Mix dial clearance", InteractivePreview.MeasureMonitorLayout(window));
+                        var mainPicker = Assert.Single(Find<ComboBox>(), b => AutomationProperties.GetName(b) == "Output 1+2 소스");
+                        Assert.StartsWith("라인/헤드폰 · ", Assert.IsType<string>(mainPicker.ToolTip));
+                    }
+                    if (tab == HardwareTab.Mixer)
                     {
                         Assert.All(Levels(), slider => Assert.Equal(24, slider.ActualHeight));
                         var controls = Descendants(body).OfType<ButtonBase>()
@@ -456,7 +463,7 @@ public sealed class HardwareWorkspaceDisplayTests
             window.QaRenameEndpoint(EndpointKey.VirtualPlayback(0), localPlayback).GetAwaiter().GetResult();
             window.QaRenameEndpoint(EndpointKey.VirtualCapture(0), localCapture).GetAwaiter().GetResult();
             window.QaObserveEndpointName(EndpointKey.VirtualPlayback(1), windowsPlayback);
-            window.SelectHardwareTab(1);
+            window.SelectHardwareTab(HardwareTab.Mixer);
             Click(window.QaSettingsButton);
             var language = Assert.Single(window.QaSettingsButton.ContextMenu.Items.OfType<MenuItem>(),
                 item => Equals(item.Header, "언어"));
@@ -471,13 +478,12 @@ public sealed class HardwareWorkspaceDisplayTests
             Assert.Contains(Descendants(root).OfType<TextBlock>(), text => text.Text == "DAW / ASIO");
             AssertEndpointNames();
 
-            window.SelectHardwareTab(0);
+            window.SelectHardwareTab(HardwareTab.Inputs);
             foreach (var (width, height) in new[] { (1080, 640), (1320, 800), (2560, 1440) })
             {
                 Layout(width, height);
-                AssertMonitorStrip(Find<MonitorDial>());
                 AssertInputHeaderPills(deck);
-                Assert.Contains("Monitor Mix dial clearance", InteractivePreview.MeasureIoGainLayout(window));
+                Assert.Contains("matching fader and meter width", InteractivePreview.MeasureInputGainLayout(window));
             }
             window.ChangeLanguage("ko");
             Layout();
@@ -490,7 +496,7 @@ public sealed class HardwareWorkspaceDisplayTests
                 Assert.Single(labels, label => label.Text == localPlayback && label.Visibility == Visibility.Visible);
                 Assert.Single(labels, label => label.Text == "Virt Out 1/2" && label.Visibility == Visibility.Visible);
                 Assert.Contains(Descendants(buses).OfType<TextBlock>(), label => label.Text == windowsPlayback);
-                window.SelectHardwareTab(3);
+                window.SelectHardwareTab(HardwareTab.VirtualLoopback);
                 Layout();
                 Assert.Single(Find<TextBlock>(), label => label.Text == localCapture);
                 Assert.Single(Find<TextBlock>(), label => label.Text == localPlayback);
@@ -499,9 +505,9 @@ public sealed class HardwareWorkspaceDisplayTests
             }
 
             window.QaShowFullPlaybackLane();
-            window.SelectHardwareTab(0);
+            window.SelectHardwareTab(HardwareTab.Inputs);
             Layout();
-            Assert.Contains("Divider 4", InteractivePreview.MeasureIoAlignment(window));
+            Assert.Contains("Divider 1", InteractivePreview.MeasureInputAlignment(window));
             Assert.Contains("Virt Out 1/2", InteractivePreview.MeasureLaneAlignment(window));
             var laneList = window.QaChannelList(0);
             laneList.ScrollToEnd();
@@ -567,7 +573,7 @@ public sealed class HardwareWorkspaceDisplayTests
             Assert.Equal("팬 R15", HardwareWorkspaceView.PanLabel(65));
 
             var expanded = new MainWindow(preview: true, previewLanguage: "en", previewPairs: 12);
-            expanded.SelectHardwareTab(3);
+            expanded.SelectHardwareTab(HardwareTab.VirtualLoopback);
             var expandedRoot = expanded.PreviewContent;
             expandedRoot.Measure(new Size(1320, 800));
             expandedRoot.Arrange(new Rect(0, 0, 1320, 800));
@@ -637,7 +643,7 @@ public sealed class HardwareWorkspaceDisplayTests
         var navBar = Assert.IsType<Grid>(nav.Parent);
         Assert.Equal(44, navBar.ActualHeight);
         var tabs = Assert.IsType<StackPanel>(navBar.Children[0]);
-        Assert.Equal(new[] { "입출력 설정", "하드웨어 믹서", "하드웨어 루프백", "가상채널 루프백" },
+        Assert.Equal(new[] { "하드웨어 입력", "하드웨어 출력", "하드웨어 믹서", "하드웨어 루프백", "가상채널 루프백" },
             tabs.Children.OfType<ToggleButton>().Select(button => Assert.IsType<string>(button.Content)));
         Assert.False(protection.Focusable);
         Assert.Equal(28, protection.ActualWidth);
@@ -820,7 +826,7 @@ public sealed class HardwareWorkspaceDisplayTests
         Assert.DoesNotContain(Descendants(strip).OfType<TextBlock>(), label => label.Text is "Front Knob" or "전면 노브");
         var center = dial.TranslatePoint(new Point(dial.ActualWidth / 2, 0), strip);
         Assert.InRange(Math.Abs(center.X - strip.ActualWidth / 2), 0, 0.5);
-        Assert.Equal(42, center.Y);
+        Assert.Equal(43, center.Y);
         Assert.Equal(new[] { "Low", "+17 dBu" }, Descendants(strip).OfType<ToggleButton>().Select(button => button.Content));
     }
 
@@ -865,7 +871,7 @@ public sealed class HardwareWorkspaceDisplayTests
         var window = new MainWindow(preview: true, previewLanguage: "en");
         try
         {
-            window.SelectHardwareTab(3);
+            window.SelectHardwareTab(HardwareTab.VirtualLoopback);
             var root = window.PreviewContent;
             root.Measure(new Size(1320, 800));
             root.Arrange(new Rect(0, 0, 1320, 800));
@@ -937,7 +943,7 @@ public sealed class HardwareWorkspaceDisplayTests
             var root = window.PreviewContent;
             var deck = (ContentControl)window.FindName("HardwareHost");
 
-            GainSlider[] ShowTab(int tab)
+            GainSlider[] ShowTab(HardwareTab tab)
             {
                 window.SelectHardwareTab(tab);
                 root.Measure(new Size(1320, 800));
@@ -946,14 +952,14 @@ public sealed class HardwareWorkspaceDisplayTests
                 return Descendants(deck).OfType<GainSlider>().Where(slider => slider.Unity.HasValue).ToArray();
             }
 
-            var io = ShowTab(0);
-            Assert.Equal(-6, io[0].Value);
-            Assert.Equal(-30, io[1].Value);
-            var mix = ShowTab(1);
+            var inputs = ShowTab(HardwareTab.Inputs);
+            Assert.Equal(-6, inputs[0].Value);
+            Assert.Equal(-30, inputs[1].Value);
+            var mix = ShowTab(HardwareTab.Mixer);
             var playback34 = Assert.Single(mix, slider => AutomationProperties.GetName(slider) == "Playback 3/4");
             Assert.Equal(-30, playback34.Value);
             Assert.Contains(Descendants(deck).OfType<TextBlock>(), text => text.Text == "-30 dB");
-            var loopbacks = ShowTab(2);
+            var loopbacks = ShowTab(HardwareTab.HardwareLoopback);
             Assert.Equal(new[] { 0d, -30d, -4d }, loopbacks.Select(slider => slider.Value));
         }
         finally { window.Close(); }
@@ -988,7 +994,7 @@ public sealed class HardwareWorkspaceDisplayTests
             Assert.Equal(baseline, Bounds(pill, deck).Top);
         });
         var tracks = Descendants(deck).OfType<Border>().Where(border => border.Style == header.ChannelSelector.Style).ToArray();
-        Assert.Contains(tracks, track => Descendants(track).OfType<ToggleButton>().Any(segment => Equals(segment.Content, "L")));
+        Assert.Equal(header.ChannelSelector, Assert.Single(tracks));
         foreach (var track in tracks)
         {
             Assert.Equal(24, track.ActualHeight);

@@ -71,12 +71,19 @@ internal static class InteractivePreview
                     window.QaEnableDaw();
                     await Idle(window);
                     VerifyUnity(window);
-                    WriteMetrics(location, MeasureIoAlignment(window) + Environment.NewLine + MeasureIoGainLayout(window) +
+                    string inputMetrics = MeasureInputAlignment(window) + Environment.NewLine + MeasureInputGainLayout(window);
+                    window.SelectHardwareTab(HardwareTab.Outputs);
+                    await Idle(window);
+                    VerifyUnity(window);
+                    string outputMetrics = MeasureMonitorLayout(window);
+                    window.SelectHardwareTab(HardwareTab.Inputs);
+                    await Idle(window);
+                    WriteMetrics(location, inputMetrics + Environment.NewLine + outputMetrics +
                         Environment.NewLine + MeasureCardMeterClearance(window));
                     break;
                 case "mix-action-layout":
                     window.QaEnableDaw();
-                    window.SelectHardwareTab(1);
+                    window.SelectHardwareTab(HardwareTab.Mixer);
                     await Idle(window);
                     WriteMetrics(location, MeasureActionRows((FrameworkElement)window.FindName("HardwareHost"), "SOLO", 2));
                     break;
@@ -93,7 +100,7 @@ internal static class InteractivePreview
                 case "paired-rename":
                     window.QaEnableDaw();
                     await window.QaRenameEndpoint(EndpointKey.VirtualPlayback(1), "Game", inlineEdit: true);
-                    window.SelectHardwareTab(3);
+                    window.SelectHardwareTab(HardwareTab.VirtualLoopback);
                     break;
                 case "direct-loopback":
                 case "direct-loopback-bottom":
@@ -106,7 +113,7 @@ internal static class InteractivePreview
                         foreach (int slot in window.QaVisibleSlots.Where(slot => !kept.Contains(slot))) window.QaSetSlot(slot, false);
                         pairs = kept.Length;
                     }
-                    window.SelectHardwareTab(3);
+                    window.SelectHardwareTab(HardwareTab.VirtualLoopback);
                     await Idle(window);
                     if (pairs == 0)
                     {
@@ -164,7 +171,7 @@ internal static class InteractivePreview
                 case "loopback-alias":
                     window.QaEnableDaw();
                     await window.QaRenameEndpoint(EndpointKey.Bus(3), language == "ko" ? "DAW 마이크" : "DAW Mic");
-                    window.SelectHardwareTab(2);
+                    window.SelectHardwareTab(HardwareTab.HardwareLoopback);
                     break;
                 case "maximized-io":
                     window.QaEnableDaw();
@@ -227,6 +234,8 @@ internal static class InteractivePreview
                     overlay = tip;
                     break;
                 case "combobox":
+                    window.QaHardwareOutputs();
+                    await Idle(window);
                     var picker = window.QaOutputPicker;
                     picker.Focus();
                     picker.IsDropDownOpen = true;
@@ -323,14 +332,14 @@ internal static class InteractivePreview
                     SavePng(new CroppedBitmap(Rasterize(window.PreviewContent, fullWidth, fullHeight), captionCrop), location);
                     return;
                 case "unity-zero":
-                    for (int tab = 0; tab < 4; tab++)
+                    foreach (var tab in Enum.GetValues<HardwareTab>())
                     {
                         window.SelectHardwareTab(tab);
                         VerifyUnity(window);
                     }
                     window.QaEnableDaw();
                     VerifyUnity(window);
-                    window.SelectHardwareTab(0);
+                    window.SelectHardwareTab(HardwareTab.Inputs);
                     window.QaFirstPlaybackSlider.Value = window.QaFirstPlaybackSlider.Unity!.Value;
                     window.QaFirstPlaybackSlider.Focus();
                     await Idle(window);
@@ -353,7 +362,12 @@ internal static class InteractivePreview
                 case "rename-loopback":
                 case "rename-virtual":
                     window.QaEndpointNames();
-                    window.SelectHardwareTab(scene == "rename-io" ? 0 : scene == "rename-loopback" ? 2 : 3);
+                    window.SelectHardwareTab(scene switch
+                    {
+                        "rename-io" => HardwareTab.Inputs,
+                        "rename-loopback" => HardwareTab.HardwareLoopback,
+                        _ => HardwareTab.VirtualLoopback
+                    });
                     if (scene == "rename-io") window.QaBeginBusRename();
                     break;
                 default:
@@ -422,18 +436,20 @@ internal static class InteractivePreview
         return EqualBaseline("Lane top Y", ["Virt Out 1/2", "empty Playback 3/4", "empty Playback 5/6", "DAW / ASIO"], measured);
     }
 
-    internal static string MeasureIoAlignment(MainWindow window)
+    internal static string MeasureInputAlignment(MainWindow window)
     {
         var root = window.PreviewContent;
         var hardware = (FrameworkElement)window.FindName("HardwareHost");
-        var frame = Descendants(hardware).OfType<Border>().Single(border =>
-            border.Padding == new Thickness(24, 0, 24, 0) && border.Child is Grid grid && grid.ColumnDefinitions.Count == 9);
+        var tray = (Grid)((ContentControl)hardware).Content;
+        var body = tray.Children.OfType<Border>().Single(border => border.Child is ContentControl);
+        var frame = Descendants(body).OfType<Border>().Single(border =>
+            border.Padding == new Thickness(24, 0, 24, 0) && border.Child is Grid grid && grid.ColumnDefinitions.Count == 3);
         var columns = (Grid)frame.Child;
         var strips = columns.Children.OfType<Border>().Where(border => border.Child is Grid).OrderBy(Grid.GetColumn).ToArray();
         var dividers = columns.Children.OfType<Border>().Where(border => border.Child is null).OrderBy(Grid.GetColumn).ToArray();
-        if (strips.Length != 5 || dividers.Length != 4) throw new InvalidOperationException("The I/O column geometry is incomplete.");
+        if (strips.Length != 2 || dividers.Length != 1) throw new InvalidOperationException("The input column geometry is incomplete.");
         var measurements = new List<string>();
-        string[] titles = ["Analog IN 1/2", "Mobile IN", "Output 1+2", "Mobile OUT", "Monitor Mix"];
+        string[] titles = ["Analog IN 1/2", "Mobile IN"];
         var titleY = strips.Select((strip, i) =>
         {
             var title = Descendants(strip).OfType<TextBlock>().Single(label => label.Text == titles[i]);
@@ -441,17 +457,13 @@ internal static class InteractivePreview
                 new Typeface(title.FontFamily, title.FontStyle, title.FontWeight, title.FontStretch), title.FontSize,
                 title.Foreground, VisualTreeHelper.GetDpi(title).PixelsPerDip);
             if (title.ActualWidth + .5 < text.WidthIncludingTrailingWhitespace)
-                throw new InvalidOperationException($"I/O title {title.Text} is clipped.");
+                throw new InvalidOperationException($"Input title {title.Text} is clipped.");
             return Bounds(title, root).Top;
         }).ToArray();
-        measurements.Add(EqualBaseline("I/O title Y", titles, titleY, tolerance: .5));
-        var headerMutes = strips.Take(4).Select(strip =>
+        measurements.Add(EqualBaseline("Input title Y", titles, titleY, tolerance: .5));
+        var headerMutes = strips.Select(strip =>
             Descendants(strip).OfType<ToggleButton>().Single(button => Equals(button.Content, "M"))).ToArray();
-        measurements.Add(EqualBaseline("I/O mute Y", titles[..4], headerMutes.Select(mute => Bounds(mute, root).Top).ToArray(), tolerance: .5));
-        var outputReadouts = headerMutes.Skip(2).Select(mute =>
-            ((StackPanel)mute.Parent).Children.OfType<TextBlock>().Single()).ToArray();
-        measurements.Add(EqualBaseline("Output readout Y", titles[2..4],
-            outputReadouts.Select(readout => Bounds(readout, root).Top).ToArray(), tolerance: .5));
+        measurements.Add(EqualBaseline("Input mute Y", titles, headerMutes.Select(mute => Bounds(mute, root).Top).ToArray(), tolerance: .5));
         var frameBounds = Bounds(frame, root);
         var content = strips.Select(strip => Bounds((FrameworkElement)strip.Child, root)).ToArray();
         measurements.Add("I/O content widths: " + string.Join(", ", content.Select(bounds => bounds.Width.ToString("F1"))) + " DIP.");
@@ -469,16 +481,14 @@ internal static class InteractivePreview
                 throw new InvalidOperationException($"Divider {i + 1}: left {left:F1}, right {right:F1} DIP.");
             measurements.Add($"Divider {i + 1}: left {left:F1}, right {right:F1} DIP.");
         }
-        var controls = strips.Take(2).Select(strip => Descendants(strip).OfType<ToggleButton>().Single(button => Equals(button.Content, "MON")))
-            .Cast<FrameworkElement>().Concat(strips.Skip(2).Take(2).Select(strip => Descendants(strip).OfType<ComboBox>().Single()))
-            .Append(Descendants(strips[4]).OfType<Border>().Single(border => Equals(border.Style, window.FindResource("PhoneGainTrack"))));
-        measurements.Add(EqualBaseline("I/O control Y", ["Analog MON", "Mobile MON", "Mix A", "Playback", "Headphone gain"],
+        var controls = strips.Select(strip => Descendants(strip).OfType<ToggleButton>().Single(button => Equals(button.Content, "MON")));
+        measurements.Add(EqualBaseline("Input control Y", ["Analog MON", "Mobile MON"],
             controls.Select(control => Bounds(control, root).Top).ToArray(), tolerance: .5));
         return string.Join(Environment.NewLine, measurements);
     }
 
     private static void RecordMixerAlignment(MainWindow window, string location) =>
-        WriteMetrics(location, MeasureIoAlignment(window) + Environment.NewLine + MeasureLaneAlignment(window));
+        WriteMetrics(location, MeasureInputAlignment(window) + Environment.NewLine + MeasureLaneAlignment(window));
 
     private static Button DawLoopbackPicker(MainWindow window) =>
         Descendants(window.QaDawCard(3)).OfType<Button>().Single(button => Equals(button.Style, window.FindResource("LoopbackPickerButton")));
@@ -542,14 +552,14 @@ internal static class InteractivePreview
         if (input.IsOpen || !pan.IsOpen) throw new InvalidOperationException("Clicking Pan did not switch popovers.");
         await Click(window.PreviewContent, 8, 44);
         if (pan.IsOpen) throw new InvalidOperationException("A background click did not close Pan.");
-        window.SelectHardwareTab(1);
+        window.SelectHardwareTab(HardwareTab.Mixer);
         await Idle(window);
         for (int source = 0; source < 6; source++)
         {
             var popup = window.QaMixPan(source);
             await Check((Button)popup.PlacementTarget, () => popup.IsOpen);
         }
-        window.SelectHardwareTab(0);
+        window.SelectHardwareTab(HardwareTab.Inputs);
     }
 
     internal static ScrollViewer VirtualLoopbackViewer(MainWindow window)
@@ -609,10 +619,9 @@ internal static class InteractivePreview
             "Vertical gap 12 DIP. Each cell uses a 22 DIP header, 28 DIP fader, and 6 DIP meter with 10 DIP gaps.";
     }
 
-    internal static string MeasureIoGainLayout(MainWindow window)
+    internal static string MeasureMonitorLayout(MainWindow window)
     {
         var deck = (FrameworkElement)window.FindName("HardwareHost");
-        var metrics = new List<string>();
         var dial = Descendants(deck).OfType<MonitorDial>().Single();
         var monitor = (Grid)dial.Parent;
         var header = (FrameworkElement)monitor.Children[0];
@@ -622,8 +631,13 @@ internal static class InteractivePreview
         double below = Bounds(phoneGain, monitor).Top - dialBounds.Bottom;
         if (Math.Min(above, below) < 13.99)
             throw new InvalidOperationException("The Monitor Mix dial needs at least 14 DIP of space on each side.");
-        metrics.Add($"Monitor Mix dial clearance: {above:F1} DIP above, {below:F1} DIP below.");
+        return $"Monitor Mix dial clearance: {above:F1} DIP above, {below:F1} DIP below.";
+    }
 
+    internal static string MeasureInputGainLayout(MainWindow window)
+    {
+        var deck = (FrameworkElement)window.FindName("HardwareHost");
+        var metrics = new List<string>();
         foreach (var meter in Descendants(deck).OfType<LedMeter>())
         {
             var strip = (Grid)((Grid)meter.Parent).Parent;
@@ -631,7 +645,7 @@ internal static class InteractivePreview
             var railBounds = Bounds(slider, strip);
             var meterBounds = Bounds(meter, strip);
             if (Math.Abs(railBounds.Left - meterBounds.Left) > .5 || Math.Abs(railBounds.Right - meterBounds.Right) > .5)
-                throw new InvalidOperationException("The I/O fader and meter edges do not align.");
+                throw new InvalidOperationException("The input fader and meter edges do not align.");
             metrics.Add($"{AutomationProperties.GetName(slider)}: matching fader and meter width {railBounds.Width:F1} DIP.");
         }
 
@@ -935,12 +949,12 @@ internal static class InteractivePreview
         await Check("Mobile IN");
         window.QaEnableDaw();
         await Check("DAW / ASIO");
-        window.SelectHardwareTab(2);
+        window.SelectHardwareTab(HardwareTab.HardwareLoopback);
         await Check("Loopback 1+2");
-        window.SelectHardwareTab(3);
+        window.SelectHardwareTab(HardwareTab.VirtualLoopback);
         await Check("Virt In 1/2");
 
-        window.SelectHardwareTab(0);
+        window.SelectHardwareTab(HardwareTab.Inputs);
         const string longName = "Stereo playback return for studio monitoring and desktop applications";
         await window.QaRenameEndpoint(EndpointKey.VirtualPlayback(0), longName);
         await Check(longName, capture: true, edit: true);
@@ -1023,7 +1037,8 @@ internal static class InteractivePreview
             window.UpdateLayout();
             double center = track.Thumb.TranslatePoint(new Point(track.Thumb.ActualWidth / 2, 0), slider).X;
             double expected = GainRail.PositionX(slider, slider.ActualWidth, unity);
-            if (Math.Abs(center - expected) > .51 || Math.Abs(expected - slider.ActualWidth / 2) > .01 ||
+            bool centered = unity > slider.Minimum && unity < slider.Maximum;
+            if (Math.Abs(center - expected) > .51 || centered && Math.Abs(expected - slider.ActualWidth / 2) > .01 ||
                 track.Thumb.ActualWidth != slider.ThumbWidth || slider.FocusVisualStyle is not null)
                 throw new InvalidOperationException($"Gain thumb center {center:F2} does not match unity tick {expected:F2}.");
             slider.Value = before;
@@ -1034,7 +1049,7 @@ internal static class InteractivePreview
     {
         window.QaEnableDaw();
         var checkedPencils = new HashSet<Button>();
-        foreach (int tab in new[] { 0, 1, 2, 3 })
+        foreach (var tab in Enum.GetValues<HardwareTab>())
         {
             window.SelectHardwareTab(tab);
             await MoveAway();
@@ -1056,7 +1071,7 @@ internal static class InteractivePreview
         }
         if (checkedPencils.Count != 22) throw new InvalidOperationException($"Only {checkedPencils.Count} editable titles were checked.");
 
-        window.SelectHardwareTab(0);
+        window.SelectHardwareTab(HardwareTab.Inputs);
         await MoveAway();
         var resting = Rasterize(window.PreviewContent, Width, Height);
         var (_, analogPencil) = VisiblePencils().Single(item => item.Title.Text == "Analog IN 1/2");

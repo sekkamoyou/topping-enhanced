@@ -1,4 +1,5 @@
 using System.Text.Json;
+using ToppingEnhanced.Core.Models;
 
 namespace ToppingEnhanced.Core.Hardware;
 
@@ -73,32 +74,46 @@ public static class ControlCenterWorkspace
             }).ToArray();
         }
 
-        string[] outputKeys = ["OUT12", "OUT34", "Loopback12", "Loopback34", "Loopback56"];
+        string[] outputKeys = root.TryGetProperty("OUT56", out _)
+            ? ["OUT12", "OUT34", "Loopback12", "Loopback34", "Loopback56", "OUT56"]
+            : ["OUT12", "OUT34", "Loopback12", "Loopback34", "Loopback56"];
+        string[] outputNames = new string[outputKeys.Length];
         var outputs = outputKeys.Select((key, i) =>
         {
             var item = root.GetProperty(key);
+            var output = (HardwareOutput)i;
             int source = item.GetProperty("ChannelOUT_mode").GetInt32();
-            if (source is >= 1 and <= 14) values[E2x2OtgHidProtocol.OutputSource((HardwareOutput)i)] = source;
-            HardwareLevel Side(string side) => new(Fader(item, $"OUT_volume_{side}"), Muted: Flag(item, $"MUTEEnable_{side}"),
-                Phase: Flag(item, "ANTIEnable"));
+            bool savedSource = output == HardwareOutput.Optical ? E2x2OtgHidProtocol.SourceIds.Contains(source) : source is >= 1 and <= 14;
+            if (savedSource && E2x2OtgHidProtocol.SupportsOutputSource(output))
+                values[E2x2OtgHidProtocol.OutputSource(output)] = source;
+            string? label = item.TryGetProperty("OUTParmeter_text", out var text) && text.ValueKind == JsonValueKind.String
+                ? text.GetString()?.Trim() : null;
+            outputNames[i] = ChannelName.IsValid(label) ? label! : "";
+            HardwareLevel Side(string side) => new(E2x2OtgHidProtocol.BoundOutputDb(output, Fader(item, $"OUT_volume_{side}")),
+                Muted: Flag(item, $"MUTEEnable_{side}"), Phase: Flag(item, "ANTIEnable"));
             return new HardwareStereo(Side("L"), Side("R"), Flag(item, "LinkEnable"));
         }).ToArray();
 
         var main = root.GetProperty("OUT12");
-        values[0x3701] = Flag(main, "HPEnable") ? 1 : 0;
-        values[0x3703] = Flag(main, "LINEOUTEnable") ? 1 : 0;
-        values[0x3705] = Flag(main, "AUXEnable") ? 1 : 0;
+        void ReadGate(HardwareField field, string property)
+        {
+            if (main.TryGetProperty(property, out var value) && value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                values[E2x2OtgHidProtocol.MainGate(field)] = value.GetBoolean() ? 1 : 0;
+        }
+        ReadGate(HardwareField.Headphones, "HPEnable");
+        ReadGate(HardwareField.LineOut, "LINEOUTEnable");
+        ReadGate(HardwareField.Aux, "AUXEnable");
         values[E2x2OtgHidProtocol.PhoneGain] = Flag(root, "Gain1_Enable") ? 1 : 0;
         if (root.TryGetProperty("mix_percentage_om1", out var blend) &&
             blend.TryGetInt32(out int percent) && percent is >= 0 and <= 100)
             values[E2x2OtgHidProtocol.MonitorBlend] = percent;
-        return new(name, inputs, mixes, outputs, values);
+        return new(name, inputs, mixes, outputs, values) { OutputNames = outputNames };
     }
 
     private static bool Flag(JsonElement item, string name) => item.GetProperty(name).GetBoolean();
     private static int Fader(JsonElement item, string name)
     {
         int position = item.GetProperty(name).GetInt32();
-        return position == 0 ? E2x2OtgHidProtocol.OffDb : Math.Clamp(position - 90, -110, 20);
+        return position == 0 ? E2x2OtgHidProtocol.OffDb : (int)Math.Clamp((long)position - 90, -110, 20);
     }
 }

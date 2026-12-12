@@ -126,7 +126,7 @@ public partial class DesktopApp : Application
                 (e.Args.Length is 2 or 3 or 5 or 6 or 7) &&
                 (e.Args.Length < 6 || e.Args[5] is "en" or "ko") &&
                 (e.Args.Length != 7 || int.TryParse(e.Args[6], out pairs) && VirtualChannels.ValidCount(pairs)) &&
-                (e.Args.Length == 2 || e.Args[2] is "io" or "io-linked" or "io-armed" or "io-unlinked-phantom" or "daw" or "mix" or "hardware-loopback" or "direct-loopback" or "collapsed" or "showcase" or "showcase-mix" or "disconnected" or "stream-mix") &&
+                (e.Args.Length == 2 || e.Args[2] is "io" or "io-linked" or "io-armed" or "io-unlinked-phantom" or "daw" or "mix" or "hardware-loopback" or "direct-loopback" or "collapsed" or "showcase" or "showcase-mix" or "disconnected" or "stream-mix" or "hardware-inputs" or "hardware-outputs") &&
                 (e.Args.Length < 5 || int.TryParse(e.Args[3], out width) && int.TryParse(e.Args[4], out height) && width > 0 && height > 0);
             if (!valid)
             {
@@ -184,14 +184,23 @@ public partial class DesktopApp : Application
 
     private static void RenderPreview(string location, string? tab, int width, int height, string? language, int pairs)
     {
-        var window = new MainWindow(preview: true, previewLanguage: language, previewPairs: tab == "stream-mix" ? VirtualChannels.MaxVirtualPairs : pairs);
-        window.SelectHardwareTab(tab switch { "mix" or "showcase-mix" => 1, "hardware-loopback" => 2, "direct-loopback" => 3, _ => 0 });
+        var window = new MainWindow(preview: true, previewLanguage: language,
+            previewPairs: tab == "stream-mix" ? VirtualChannels.MaxVirtualPairs : pairs);
+        window.SelectHardwareTab(tab switch
+        {
+            "hardware-outputs" => HardwareTab.Outputs,
+            "mix" or "showcase-mix" => HardwareTab.Mixer,
+            "hardware-loopback" => HardwareTab.HardwareLoopback,
+            "direct-loopback" => HardwareTab.VirtualLoopback,
+            _ => HardwareTab.Inputs
+        });
         if (tab == "collapsed") window.SetHardwareExpanded(false);
         if (tab is "io-linked" or "io-armed") window.QaAnalogIo(armed: tab == "io-armed");
         if (tab == "io-unlinked-phantom") window.QaAnalogIo(armed: false, linked: false, phantom: true);
         if (tab is "daw" or "showcase" or "showcase-mix" or "io-unlinked-phantom") window.QaEnableDaw();
         if (tab == "disconnected") window.QaShowDisconnected();
         if (tab == "stream-mix") window.QaShowStreamMix();
+        if (tab == "hardware-outputs") window.QaHardwareOutputs();
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(RenderPreviewBitmap(window, width, height)));
         using var stream = File.Create(location);

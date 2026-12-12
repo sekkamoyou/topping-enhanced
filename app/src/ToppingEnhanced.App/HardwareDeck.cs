@@ -23,6 +23,8 @@ using static ToppingEnhanced.Core.Hardware.E2x2OtgHidProtocol;
 
 namespace ToppingEnhanced.App;
 
+internal enum HardwareTab { Inputs, Outputs, Mixer, HardwareLoopback, VirtualLoopback }
+
 internal sealed class HardwareWorkspaceView : IAsyncDisposable
 {
     private const double TrayMaxWidth = 1680;
@@ -39,10 +41,10 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
         new(7, "Playback 1/2"), new(8, "Playback 3/4"), new(9, "Playback 5/6"), new(10, "Playback 7/8"),
         new(5, "Analog IN 1/2"), new(2, "Mobile IN"), new(1, "Analog IN 1"), new(3, "Analog IN 2")
     ];
-    private static readonly string[] Destinations = ["Output 1+2", "Mobile OUT", "Loopback 1+2", "Loopback 3+4", "Loopback 5+6"];
-    private static readonly HardwareOutput[] LoopbackOutputs = Enum.GetValues<HardwareOutput>()
-        .Where(output => output >= HardwareOutput.Loopback12).ToArray();
-    private static readonly string[] TabKeys = ["IoSetup", "HardwareMixer", "HardwareLoopbackTab", "VirtualLoopback"];
+    private static readonly HardwareOutput[] PhysicalOutputs = [HardwareOutput.Main, HardwareOutput.Mobile, HardwareOutput.Optical];
+    private static readonly HardwareOutput[] LoopbackOutputs = [HardwareOutput.Loopback12, HardwareOutput.Loopback34, HardwareOutput.Loopback56];
+    private static readonly HardwareOutput[] AllOutputs = [.. PhysicalOutputs, .. LoopbackOutputs];
+    private static readonly string[] TabKeys = ["HardwareInputs", "HardwareOutputs", "HardwareMixer", "HardwareLoopbackTab", "VirtualLoopback"];
     private readonly Window window;
     private ToggleButton protection = null!;
     private readonly bool mock;
@@ -62,9 +64,11 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
     private readonly DispatcherTimer timer;
     private readonly List<Action<HardwareSnapshot?>> renderers = [];
     private readonly List<Action> assignmentRenderers = [];
-    private readonly ToggleButton[] tabs = new ToggleButton[4];
-    private readonly FrameworkElement[] contents = new FrameworkElement[4];
+    private readonly ToggleButton[] tabs = new ToggleButton[TabKeys.Length];
+    private readonly FrameworkElement[] contents = new FrameworkElement[TabKeys.Length];
+    private Func<HardwareEdit, HardwareSnapshot>? previewOutputEdit;
     private readonly Dictionary<int, LedMeter> loopbackMeters = [];
+    private readonly int[] outputSides = new int[AllOutputs.Length];
     private ContentControl body = null!;
     private Border bodyFrame = null!;
     private TextBlock collapseText = null!;
@@ -93,8 +97,8 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
     private static readonly HardwareDriverState UnknownDriver = new("", "", 0, 0, [], []);
     private int analogSide;
     private int mixBus;
-    private int tabIndex;
-    private (int Id, bool Observed)[] lastSources = new (int, bool)[5];
+    private HardwareTab selectedTab;
+    private (int Id, bool Observed)[] lastSources = [];
     private HardwareWorkspace? lastWorkspace;
 
     public FrameworkElement Root { get; private set; } = null!;
@@ -167,17 +171,23 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
         Put(nav, tabBar);
         for (int i = 0; i < tabs.Length; i++)
         {
-            int index = i;
+            var tab = (HardwareTab)i;
             var button = new ToggleButton { Content = L10n.Text(TabKeys[i]), Style = (Style)window.FindResource("HardwareTab") };
             if (i == 0) button.Padding = new Thickness(0, 0, 12, 0);
             button.Click += (_, _) =>
             {
                 if (!expanded) Expand(true);
-                SelectTab(index);
+                SelectTab(tab);
             };
             tabBar.Children.Add(button);
             tabs[i] = button;
         }
+
+        nav.SizeChanged += (_, e) =>
+        {
+            double inset = e.NewSize.Width < 1120 ? 7 : 12;
+            for (int i = 0; i < tabs.Length; i++) tabs[i].Padding = new Thickness(i == 0 ? 0 : inset, 0, inset, 0);
+        };
 
         var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         Put(nav, right, 2);
@@ -220,11 +230,12 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
             element.SetBinding(FrameworkElement.WidthProperty, new System.Windows.Data.Binding(nameof(FrameworkElement.ActualWidth)) { Source = deck });
         }
 
-        contents[0] = BuildIo();
-        contents[1] = BuildMix();
-        contents[2] = BuildHardwareLoopback();
-        contents[3] = BuildDirectLoopbacks();
-        SelectTab(tabIndex);
+        contents[(int)HardwareTab.Inputs] = BuildInputs();
+        contents[(int)HardwareTab.Outputs] = BuildHardwareOutputs();
+        contents[(int)HardwareTab.Mixer] = BuildMix();
+        contents[(int)HardwareTab.HardwareLoopback] = BuildHardwareLoopback();
+        contents[(int)HardwareTab.VirtualLoopback] = BuildDirectLoopbacks();
+        SelectTab(selectedTab);
         Expand(expanded);
         protection.Checked += SetProtection;
         protection.Unchecked += SetProtection;
@@ -255,23 +266,19 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
         collapseChevron.Data = (Geometry)window.FindResource(value ? "ChevronDownIcon" : "ChevronUpIcon");
     }
 
-    public void SelectTab(int index)
+    public void SelectTab(HardwareTab tab)
     {
         ClosePopovers();
-        tabIndex = index;
-        for (int i = 0; i < tabs.Length; i++) tabs[i].IsChecked = i == tabIndex;
-        body.Content = contents[index];
+        selectedTab = tab;
+        for (int i = 0; i < tabs.Length; i++) tabs[i].IsChecked = i == (int)tab;
+        body.Content = contents[(int)tab];
         Render();
     }
 
-    private FrameworkElement BuildIo()
+    private FrameworkElement BuildInputs()
     {
-        var grid = MixerColumnGrid(new(1.5, GridUnitType.Star), new(1.15, GridUnitType.Star),
-            new(1.15, GridUnitType.Star), new(1.15, GridUnitType.Star), new(1, GridUnitType.Star));
-        // Keep the fixed rows on the same baseline across independently measured strips.
+        var grid = MixerColumnGrid(new(1.15, GridUnitType.Star), new(1, GridUnitType.Star));
         grid.UseLayoutRounding = false;
-        double[] minimumWidths = [420, 326, 190, 190, 134];
-        for (int i = 0; i < minimumWidths.Length; i++) grid.ColumnDefinitions[i * 2].MinWidth = minimumWidths[i];
 
         var analog = IoStrip(grid, 0);
         bool? AnalogLinked(HardwareSnapshot? s) => s?.Workspace?.Mixes[mixBus][0].Linked;
@@ -366,15 +373,21 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
             mobilePanChip, mobileButton);
         Put(mobile, mobileActions, row: IoActionsRow);
 
-        BuildOutput(IoStrip(grid, 2), HardwareOutput.Main);
-        BuildOutput(IoStrip(grid, 3), HardwareOutput.Mobile);
-        var monitor = IoStrip(grid, 4);
-        var monitorTitle = IoTitle("Monitor Mix");
+        return ColumnFrame(grid);
+    }
+
+    private FrameworkElement BuildMonitoring()
+    {
+        var monitor = new Grid { VerticalAlignment = VerticalAlignment.Top };
+        monitor.RowDefinitions.Add(new RowDefinition { Height = new GridLength(28) });
+        monitor.RowDefinitions.Add(new RowDefinition { Height = new GridLength(106) });
+        monitor.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto, SharedSizeGroup = "OutputNotice" });
+        monitor.RowDefinitions.Add(new RowDefinition { Height = new GridLength(32) });
+        var monitorTitle = Text("Monitor Mix", 15, bold: true);
         monitorTitle.TextTrimming = TextTrimming.None;
         monitorTitle.ToolTip = L10n.Text("MonitorKnobHint");
         Put(monitor, Header(monitorTitle, IoHeaderHeight));
         var dial = new MonitorDial { VerticalAlignment = VerticalAlignment.Center };
-        Grid.SetRowSpan(dial, IoActionsRow - 1);
         Put(monitor, dial, row: 1);
         renderers.Add(s =>
         {
@@ -392,7 +405,7 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
         Put(monitor, new Border
         {
             Child = phones, Style = (Style)window.FindResource("PhoneGainTrack"), HorizontalAlignment = HorizontalAlignment.Stretch
-        }, row: IoActionsRow);
+        }, row: 3);
         low.Click += async (_, _) => await Commit(new(HardwareSection.Output, HardwareField.PhoneGain, 0));
         high.Click += async (_, _) => await Commit(new(HardwareSection.Output, HardwareField.PhoneGain, 1));
         renderers.Add(s =>
@@ -403,28 +416,7 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
             low.IsEnabled = high.IsEnabled = CanEdit(s);
             phones.ToolTip = gain is null ? L10n.Text("HeadphoneGainWaiting") : null;
         });
-        var frame = ColumnFrame(grid);
-        void UpdateMinimumWidth() => frame.MinWidth = grid.ColumnDefinitions.Sum(column =>
-            column.Width.IsAbsolute ? column.Width.Value : column.MinWidth) + frame.Padding.Left + frame.Padding.Right;
-        UpdateMinimumWidth();
-        analogHeader.Controls.SizeChanged += (_, args) =>
-        {
-            // Reserve room for the stock title, pencil, and divider padding when every badge is active.
-            grid.ColumnDefinitions[0].MinWidth = Math.Max(minimumWidths[0], Math.Ceiling(args.NewSize.Width) + 139);
-            UpdateMinimumWidth();
-        };
-        mobileActions.SizeChanged += (_, args) =>
-        {
-            grid.ColumnDefinitions[2].MinWidth = Math.Max(minimumWidths[1], Math.Ceiling(args.NewSize.Width) + 36);
-            UpdateMinimumWidth();
-        };
-        var viewport = new ScrollViewer
-        {
-            Content = frame, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false
-        };
-        frame.SetBinding(FrameworkElement.WidthProperty, new System.Windows.Data.Binding(nameof(ScrollViewer.ViewportWidth)) { Source = viewport });
-        return viewport;
+        return monitor;
     }
 
     private FrameworkElement BuildMix()
@@ -516,9 +508,18 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
 
     private FrameworkElement BuildHardwareLoopback()
     {
-        GridLength star = new(1, GridUnitType.Star);
-        var grid = MixerColumnGrid(star, star, star);
-        for (int i = 0; i < 3; i++) BuildOutput(Strip(grid, i), (HardwareOutput)(i + 2));
+        var grid = MixerColumnGrid(LoopbackOutputs.Select(_ => new GridLength(1, GridUnitType.Star)).ToArray());
+        for (int i = 0; i < LoopbackOutputs.Length; i++) BuildOutput(Strip(grid, i), LoopbackOutputs[i]);
+        return ColumnFrame(grid);
+    }
+
+    private FrameworkElement BuildHardwareOutputs()
+    {
+        var columns = PhysicalOutputs.Select(_ => new GridLength(1, GridUnitType.Star)).Append(new GridLength(208));
+        var grid = MixerColumnGrid(columns.ToArray());
+        Grid.SetIsSharedSizeScope(grid, true);
+        for (int i = 0; i < PhysicalOutputs.Length; i++) BuildOutput(Strip(grid, i), PhysicalOutputs[i]);
+        PutMixerColumn(grid, PhysicalOutputs.Length, BuildMonitoring());
         return ColumnFrame(grid);
     }
 
@@ -640,30 +641,108 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
 
     private void BuildOutput(Panel strip, HardwareOutput output)
     {
-        bool io = strip is Grid;
+        bool loopback = LoopbackOutputs.Contains(output);
         int index = (int)output;
-        int side = 0;
-        HardwareStereo? Current(HardwareSnapshot? s) => s?.Workspace?.Outputs[index];
-        int SelectedSide() => Current(latest)?.Linked == true ? 0 : side;
+        string physical = PhysicalOutputName(output);
+        bool sourceSupported = SupportsOutputSource(output);
+        bool gainSupported = SupportsOutputGain(output);
+        bool meterSupported = SupportsOutputMeter(output);
+        HardwareStereo? Current(HardwareSnapshot? s) => OutputLevels(s, output);
+        int SelectedSide() => Current(latest)?.Linked == true ? 0 : outputSides[index];
+        void SelectSide(int side) => outputSides[index] = side;
         HardwareEdit Edit(HardwareField field) => new(HardwareSection.Output, field, 0, index, SelectedSide());
-        var meter = HardwareMeter("L", "R", OutputMeter(output, 0), OutputMeter(output, 1));
-        if (strip is Grid ioStrip)
+        bool CanSetLevel(HardwareSnapshot? s) => gainSupported && Current(s) is not null;
+        int? DisplayedLevel(HardwareSnapshot? s) => Current(s) is not { } stereo ? null :
+            stereo.Linked ? Math.Min(stereo.Left.Db, stereo.Right.Db) : stereo.Side(SelectedSide()).Db;
+        int? DisplayedMute(HardwareSnapshot? s) => Current(s) is not { } stereo ? null :
+            (stereo.Linked ? stereo.Left.Muted || stereo.Right.Muted : stereo.Side(SelectedSide()).Muted) ? 1 : 0;
+        bool CanSelectSource(HardwareSnapshot? s) => sourceSupported && (loopback || Current(s) is not null);
+
+        var meter = meterSupported
+            ? HardwareMeter("L", "R", OutputMeter(output, 0), OutputMeter(output, 1))
+            : HardwareMeter("L", "R", null, null);
+        var sides = SidePicker("L", "R", SelectedSide, SelectSide);
+        // Choosing which side to inspect only changes the view, including while hardware is locked.
+        renderers.Add(s => sides.Visibility = Current(s)?.Linked == false ? Visibility.Visible : Visibility.Collapsed);
+        // Physical controls use the vendor's 0–90 fader positions: off, then -89 through 0 dB.
+        var level = LevelControl(() => Edit(HardwareField.Level), s => loopback ? Current(s)?.Side(SelectedSide()).Db : DisplayedLevel(s),
+            () => Edit(HardwareField.Mute), s => loopback ? Flag(Current(s)?.Side(SelectedSide()), x => x.Muted) : DisplayedMute(s),
+            minimum: loopback ? OffDb : MinPhysicalOutputDb - 1, name: physical,
+            maximum: loopback ? 20 : MaxPhysicalOutputDb, available: CanSetLevel,
+            format: loopback ? null : FormatPhysicalOutputLevel);
+        if (!loopback) renderers.Add(s =>
         {
-            var sides = SidePicker("L", "R", SelectedSide, value => side = value);
-            renderers.Add(s => sides.Visibility = Current(s)?.Linked == false ? Visibility.Visible : Visibility.Collapsed);
-            var levels = LevelControl(() => Edit(HardwareField.Level), s => Current(s)?.Side(SelectedSide()).Db,
-                () => Edit(HardwareField.Mute), s => Flag(Current(s)?.Side(SelectedSide()), x => x.Muted));
-            AddIoOutputLevels(ioStrip, Destinations[index], levels, meter, sides);
+            string? detail = null;
+            if (Current(s) is { Linked: true } stereo &&
+                (stereo.Left.Db != stereo.Right.Db || stereo.Left.Muted != stereo.Right.Muted))
+            {
+                string Describe(HardwareLevel side) => side.Muted
+                    ? $"{FormatPhysicalOutputLevel(side.Db)} ({L10n.Text("Mute")})" : FormatPhysicalOutputLevel(side.Db);
+                detail = L10n.Format("OutputSplitLevels", Describe(stereo.Left), Describe(stereo.Right));
+                level.Reading.Text = "L/R";
+            }
+            level.Reading.ToolTip = detail ?? level.Reading.Text;
+            level.Mute!.ToolTip = detail ?? L10n.Text("Mute");
+        });
+
+        if (!loopback)
+        {
+            var title = Text(physical, 15, bold: true);
+            var detail = Text("", 11, "MutedTone");
+            detail.Height = 16;
+            var noticeBand = new Grid();
+            noticeBand.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto, SharedSizeGroup = "OutputNotice" });
+            noticeBand.Children.Add(detail);
+            var link = new ToggleButton
+            {
+                Content = "LINK", Style = (Style)window.FindResource("HardwareSwitch")
+            };
+            BindSwitch(link, () => Edit(HardwareField.Link),
+                s => Current(s)?.Linked is bool linked ? linked ? 1 : 0 : null,
+                L10n.Format("OutputStereoLink", physical), available: CanSetLevel);
+            renderers.Add(_ => link.ToolTip = $"{L10n.Format("OutputStereoLink", physical)}{Environment.NewLine}{L10n.Text("OutputLinkAlignHint")}");
+            ToolTipService.SetShowOnDisabled(link, true);
+            strip.Children.Add(Header(title, 28, level.Reading, level.Mute!));
+            strip.Children.Add(noticeBand);
+            var gain = GridWithColumns(new(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto);
+            gain.Height = 32;
+            gain.Margin = new Thickness(0, 4, 0, 0);
+            level.Root.Margin = new Thickness(0, 0, 8, 0);
+            sides.Margin = new Thickness(0, 0, 6, 0);
+            Put(gain, level.Root);
+            Put(gain, sides, 1);
+            Put(gain, link, 2);
+            strip.Children.Add(gain);
+            meter.Margin = new Thickness(0, 8, 0, 8);
+            strip.Children.Add(meter);
+
+            renderers.Add(s =>
+            {
+                string name = WorkspaceOutputName(s, output);
+                title.Text = name;
+                string identity = name == physical ? physical : $"{name} · {physical}";
+                title.ToolTip = identity + Environment.NewLine + L10n.Text("OutputLevelHint");
+                var status = new List<string>();
+                if (Current(s) is null)
+                    status.Add(L10n.Text("OutputAwaitingWorkspace"));
+                else if (!sourceSupported && !gainSupported && !meterSupported)
+                    status.Add(L10n.Text("OutputSavedOnly"));
+                else
+                {
+                    if (!sourceSupported) status.Add(L10n.Text("OutputSourceUnavailable"));
+                    if (!gainSupported) status.Add(L10n.Text("OutputLevelUnavailable"));
+                    if (!meterSupported) status.Add(L10n.Text("OutputMeterUnavailable"));
+                }
+                detail.Text = string.Join(" · ", status);
+                detail.Visibility = status.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+                detail.ToolTip = status.Count == 0 ? null : detail.Text;
+            });
         }
         else
         {
-            var sides = SidePicker("L", "R", SelectedSide, value => side = value);
             sides.Margin = new Thickness(0, 0, 8, 0);
-            renderers.Add(s => sides.Visibility = Current(s)?.Linked == false ? Visibility.Visible : Visibility.Collapsed);
-            var level = LevelControl(() => Edit(HardwareField.Level), s => Current(s)?.Side(SelectedSide()).Db,
-                () => Edit(HardwareField.Mute), s => Flag(Current(s)?.Side(SelectedSide()), x => x.Muted),
-                minimum: OffDb, name: Destinations[index]);
-            strip.Children.Add(Header(nameEditor(EndpointKey.Loopback(index - 2), 15), 28, sides, level.Reading, level.Mute!));
+            strip.Children.Add(Header(nameEditor(EndpointKey.Loopback(Array.IndexOf(LoopbackOutputs, output)), 15),
+                28, sides, level.Reading, level.Mute!));
             level.Root.Margin = new Thickness(0, 8, 0, 0);
             strip.Children.Add(level.Root);
             var sourceLabel = Text(L10n.Text("Source"), 12, "TertiaryTone");
@@ -672,28 +751,38 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
             strip.Children.Add(sourceLabel);
         }
 
-        var select = Picker(L10n.Format("SourceName", Destinations[index]), OutputSources);
+        var select = Picker(L10n.Format("SourceName", physical));
         if (output == HardwareOutput.Main) MainOutputPicker = select;
         select.Height = 32;
-        if (io) Grid.SetRow(select, IoActionsRow);
         strip.Children.Add(select);
 
-        assignmentRenderers.Add(() =>
+        bool syncingSource = false;
+        void SyncSource(HardwareSnapshot? s)
         {
-            var sources = OutputSources.AsEnumerable();
-            if (Value(latest, OutputSource(output)) is 4 or 6)
-                sources = sources.Append(new Option(4, "IN 4")).Append(new Option(6, "IN 3+4"));
-            var items = sources.Select(source => new Option(source.Id,
-                !io && source.Id is >= 7 and <= 10 ? Bus(source.Id - 7) : SourceName(source.Id))).ToArray();
-            if (select.ItemsSource is IEnumerable<Option> current && current.SequenceEqual(items)) return;
-            select.ItemsSource = items;
-            select.SelectedValue = Value(latest, OutputSource(output));
-        });
+            if (select.IsDropDownOpen) return;
+            int? source = ReadOutputSource(s, output);
+            IEnumerable<Option> options = OutputSources;
+            if (source is 4 or 6)
+                options = options.Append(new(4, "IN 4")).Append(new(6, "IN 3+4"));
+            Option[] items = !sourceSupported
+                ? [new(0, L10n.Text("OutputSourceUnavailable"))]
+                : options.Select(option => new Option(option.Id,
+                    loopback && option.Id is >= 7 and <= 10 ? Bus(option.Id - 7) : SourceName(option.Id))).ToArray();
+            syncingSource = true;
+            try
+            {
+                if (select.ItemsSource is not IEnumerable<Option> current || !current.SequenceEqual(items))
+                    select.ItemsSource = items;
+                select.SelectedValue = sourceSupported ? source : 0;
+            }
+            finally { syncingSource = false; }
+        }
+        assignmentRenderers.Add(() => SyncSource(latest));
         select.SelectionChanged += async (_, _) =>
         {
-            if (rendering || select.SelectedValue is not int value) return;
+            if (rendering || syncingSource || !CanSelectSource(latest) || select.SelectedValue is not int value) return;
             if (!SourceIds.Contains(value)) { Render(); return; }
-            if (output >= HardwareOutput.Loopback12 && value is >= 7 and <= 10 && !canTapBus(value - 7))
+            if (loopback && value is >= 7 and <= 10 && !canTapBus(value - 7))
             {
                 notify("VerifyDawIsolation", []);
                 Render();
@@ -701,8 +790,9 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
             }
             await Commit(new(HardwareSection.Output, HardwareField.Source, value, index));
         };
+
         TextBlock? alias = null;
-        if (!io)
+        if (loopback)
         {
             alias = Text("", 12, "MutedTone");
             alias.Margin = new Thickness(0, 8, 0, 0);
@@ -711,23 +801,69 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
             meter.Margin = new Thickness(0, 8, 0, 0);
             strip.Children.Add(meter);
         }
-        void UpdateDescription()
+        if (output == HardwareOutput.Main) AddMainOutputGates(strip);
+        renderers.Add(s =>
         {
-            int? source = Value(latest, OutputSource(output));
-            select.ToolTip = OutputDescription(output, source);
+            select.IsEnabled = CanSelectSource(s) && (loopback ? preview || CanEdit(s) : ControlsEnabled(s));
+            SyncSource(s);
+            int? source = ReadOutputSource(s, output);
+            select.ToolTip = sourceSupported ? OutputDescription(output, source) : L10n.Text("OutputSourceUnavailable");
             if (alias is null) return;
             string? name = source is >= 7 and <= 10 ? customBusAlias(source.Value - 7) : null;
             alias.Text = name ?? "";
             alias.Visibility = name is null ? Visibility.Hidden : Visibility.Visible;
             alias.ToolTip = name;
-        }
-        renderers.Add(s =>
-        {
-            select.IsEnabled = preview || CanEdit(s);
-            if (!select.IsDropDownOpen) select.SelectedValue = Value(s, OutputSource(output));
-            UpdateDescription();
         });
     }
+
+    private void AddMainOutputGates(Panel strip)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+        foreach (var (field, label, titleKey) in new[]
+        {
+            (HardwareField.Headphones, L10n.Text("OutputHeadphones"), "OutputHeadphones"),
+            (HardwareField.LineOut, "TRS", "OutputTrs"),
+            (HardwareField.Aux, "AUX", "OutputAux")
+        })
+        {
+            bool supported = SupportsMainGate(field);
+            int? Read(HardwareSnapshot? s) => supported ? Value(s, MainGate(field)) : null;
+            var gate = new ToggleButton
+            {
+                Content = label, Style = (Style)window.FindResource("HardwareSwitch"),
+                Margin = new Thickness(0, 0, 6, 0)
+            };
+            BindSwitch(gate, () => new(HardwareSection.Output, field, 0, (int)HardwareOutput.Main), Read,
+                L10n.Text(titleKey), s => supported && !IsObserved(s, MainGate(field)),
+                s => OutputLevels(s, HardwareOutput.Main) is not null && Read(s).HasValue);
+            ToolTipService.SetShowOnDisabled(gate, true);
+            row.Children.Add(gate);
+        }
+        strip.Children.Add(row);
+    }
+
+    private static string FormatPhysicalOutputLevel(int db) => db == OffDb ? "-∞" : $"{db} dB";
+
+    private static HardwareStereo? OutputLevels(HardwareSnapshot? snapshot, HardwareOutput output) =>
+        snapshot?.Workspace?.Outputs is { } outputs && (int)output < outputs.Length ? outputs[(int)output] : null;
+
+    private int? ReadOutputSource(HardwareSnapshot? snapshot, HardwareOutput output) =>
+        SupportsOutputSource(output) ? Value(snapshot, OutputSource(output)) : null;
+
+    private bool IsOutputSourceObserved(HardwareSnapshot? snapshot, HardwareOutput output) =>
+        SupportsOutputSource(output) && IsObserved(snapshot, OutputSource(output));
+
+    private static string PhysicalOutputName(HardwareOutput output) => output switch
+    {
+        HardwareOutput.Main => "Output 1+2",
+        HardwareOutput.Mobile => "Mobile OUT",
+        HardwareOutput.Optical => "SPDIF OUT",
+        _ => EndpointKey.Loopback(Array.IndexOf(LoopbackOutputs, output)).HardwareLabel
+    };
+
+    private static string WorkspaceOutputName(HardwareSnapshot? snapshot, HardwareOutput output) =>
+        snapshot?.Workspace?.OutputNames is { } names && (int)output < names.Length && !string.IsNullOrWhiteSpace(names[(int)output])
+            ? names[(int)output] : PhysicalOutputName(output);
 
     private string OutputDescription(HardwareOutput output, int? source)
     {
@@ -738,7 +874,7 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
             null => L10n.Text("SourceWaiting"),
             _ => SourceName(source.Value)
         };
-        string basis = source.HasValue && !IsObserved(latest, OutputSource(output)) ? " · " + L10n.Text("Saved") : "";
+        string basis = source.HasValue && !IsOutputSourceObserved(latest, output) ? " · " + L10n.Text("Saved") : "";
         string title = output == HardwareOutput.Main ? L10n.Format("LineHeadphone", details) : details;
         return title + basis;
     }
@@ -809,32 +945,33 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
         details.AddRange(direct);
         if (paths.Count > 0) return (string.Join(" · ", paths), string.Join(Environment.NewLine, details));
 
-        bool routesKnown = Enumerable.Range(0, Destinations.Length).All(i =>
-            Value(latest, OutputSource((HardwareOutput)i)) is int source && (source < 11 || latest?.Workspace is not null));
+        bool routesKnown = AllOutputs.Where(output => SupportsOutputSource(output) &&
+            (output != HardwareOutput.Optical || OutputLevels(latest, output) is not null || ReadOutputSource(latest, output).HasValue))
+            .All(output => ReadOutputSource(latest, output) is int source && (source < 11 || latest?.Workspace is not null));
         string fallback = routesKnown
             ? L10n.Text("BusUnassigned") : L10n.Text("HardwareRoutesWaiting");
         return (fallback, fallback);
     }
 
     private static bool LoopbackMuted(HardwareSnapshot? snapshot, HardwareOutput output) =>
-        snapshot?.Workspace?.Outputs[(int)output] is { Left.Muted: true, Right.Muted: true };
+        OutputLevels(snapshot, output) is { Left.Muted: true, Right.Muted: true };
 
     private bool IsDawTap(HardwareSnapshot? snapshot, HardwareOutput output, int bus) =>
-        Value(snapshot, OutputSource(output)) == 7 + bus && !LoopbackMuted(snapshot, output);
+        ReadOutputSource(snapshot, output) == 7 + bus && !LoopbackMuted(snapshot, output);
 
     public string DawLoopbacks(int bus)
     {
         var matches = LoopbackOutputs.Where(output => IsDawTap(latest, output, bus)).ToArray();
-        if (matches.Length > 0) return string.Join(" · ", matches.Select(output => DestinationName((int)output)));
-        return LoopbackOutputs.All(output => Value(latest, OutputSource(output)).HasValue)
+        if (matches.Length > 0) return string.Join(" · ", matches.Select(output => DestinationName(latest, output)));
+        return LoopbackOutputs.All(output => ReadOutputSource(latest, output).HasValue)
             ? L10n.Text("Unrouted") : L10n.Text("WaitingForStatus");
     }
 
     private string LoopbackDescription(HardwareOutput output)
     {
-        int index = (int)output;
-        string name = DestinationName(index);
-        return name == Destinations[index] ? name : $"{name} ({Destinations[index]})";
+        string physical = PhysicalOutputName(output);
+        string name = DestinationName(latest, output);
+        return name == physical ? name : $"{name} ({physical})";
     }
 
     public FrameworkElement DawControls(int bus, Func<bool> isolated)
@@ -860,7 +997,7 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
             {
                 var item = new MenuItem
                 {
-                    Header = DestinationName((int)output), ToolTip = LoopbackDescription(output),
+                    Header = DestinationName(latest, output), ToolTip = LoopbackDescription(output),
                     IsCheckable = true, IsChecked = IsDawTap(latest, output, bus), IsEnabled = editable
                 };
                 item.Click += async (_, _) =>
@@ -893,7 +1030,7 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
         renderers.Add(s =>
         {
             var routes = LoopbackOutputs.Where(output => IsDawTap(s, output, bus)).ToArray();
-            string? first = routes.Length == 0 ? null : DestinationName((int)routes[0]);
+            string? first = routes.Length == 0 ? null : DestinationName(s, routes[0]);
             selected.Text = routes.Length switch
             {
                 0 => L10n.Text("LoopbackNone"),
@@ -917,13 +1054,13 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
 
     public string DescribeSignalFlow()
     {
-        var outputs = Destinations.Select((dest, i) =>
+        var outputs = AllOutputs.Select(output =>
         {
-            ushort key = OutputSource((HardwareOutput)i);
-            int? source = Value(latest, key);
-            string known = source.HasValue ? SourceName(source.Value) : L10n.Text("Waiting");
-            string origin = source.HasValue && !IsObserved(latest, key) ? $" ({L10n.Text("Saved")})" : "";
-            return $"{DestinationName(i)}  │  {known}{origin}";
+            int? source = ReadOutputSource(latest, output);
+            string known = source.HasValue ? SourceName(source.Value) :
+                L10n.Text(SupportsOutputSource(output) ? "Waiting" : "OutputSourceUnavailable");
+            string origin = source.HasValue && !IsOutputSourceObserved(latest, output) ? $" ({L10n.Text("Saved")})" : "";
+            return $"{DestinationName(latest, output)}  │  {known}{origin}";
         });
         var paths = Enumerable.Range(0, 4).Select(i => $"{endpointName(EndpointKey.Bus(i))}  │  {BusPath(i).Summary}");
         var mixInputs = Enumerable.Range(0, 4).Select(i => L10n.Format("MixInputs", Mix(i), MixHint(i)));
@@ -946,7 +1083,10 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
         return id is 1 or 3 ? name == key.HardwareLabel ? stock : $"{name} · IN {(id == 1 ? 1 : 2)}" : name;
     }
 
-    private string DestinationName(int index) => index < 2 ? Destinations[index] : endpointName(EndpointKey.Loopback(index - 2));
+    private string DestinationName(HardwareSnapshot? snapshot, HardwareOutput output) =>
+        LoopbackOutputs.Contains(output)
+            ? endpointName(EndpointKey.Loopback(Array.IndexOf(LoopbackOutputs, output)))
+            : WorkspaceOutputName(snapshot, output);
 
     private string ListDestinations(int source, HardwareSnapshot? snapshot, out bool observed) =>
         string.Join(" · ", FindDestinations(source, snapshot, out observed));
@@ -955,12 +1095,12 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
     {
         bool allLive = true;
         var matches = new List<string>();
-        for (int i = 0; i < Destinations.Length; i++)
+        foreach (var output in AllOutputs)
         {
-            ushort key = OutputSource((HardwareOutput)i);
-            if (Value(snapshot, key) != source || i >= (int)HardwareOutput.Loopback12 && LoopbackMuted(snapshot, (HardwareOutput)i)) continue;
-            matches.Add(DestinationName(i));
-            allLive &= IsObserved(snapshot, key);
+            if (ReadOutputSource(snapshot, output) != source ||
+                LoopbackOutputs.Contains(output) && LoopbackMuted(snapshot, output)) continue;
+            matches.Add(DestinationName(snapshot, output));
+            allLive &= IsOutputSourceObserved(snapshot, output);
         }
         observed = allLive;
         return matches;
@@ -998,13 +1138,6 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
         return strip;
     }
 
-    private static TextBlock IoTitle(string caption)
-    {
-        var title = Text(caption, 14, bold: true);
-        title.Height = IoTitleHeight;
-        return title;
-    }
-
     private static void AddIoLevels(Grid strip, FaderControl fader, FrameworkElement meter)
     {
         fader.Slider.Height = 24;
@@ -1012,19 +1145,6 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
         fader.Root.Margin = new Thickness(MeterLabelWidth, 0, 0, 0);
         Put(strip, fader.Root, row: 2);
         Put(strip, meter, row: 3);
-    }
-
-    private static void AddIoOutputLevels(Grid strip, string label, FaderControl fader, FrameworkElement meter, Border sides)
-    {
-        var title = IoTitle(label);
-        fader.Reading.Width = double.NaN;
-        fader.Reading.FontSize = 12;
-        var mute = fader.Mute!;
-        mute.Height = IoHeaderHeight;
-        Put(strip, Header(title, IoHeaderHeight, fader.Reading, mute));
-        sides.HorizontalAlignment = HorizontalAlignment.Right;
-        Put(strip, sides, row: 1);
-        AddIoLevels(strip, fader, meter);
     }
 
     private static Grid Header(FrameworkElement title, double height, params FrameworkElement[] controls)
@@ -1176,13 +1296,15 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
 
 
     private void BindSwitch(ToggleButton button, Func<HardwareEdit> edit, Func<HardwareSnapshot?, int?> read,
-        string title, Func<HardwareSnapshot?, bool>? saved = null)
+        string title, Func<HardwareSnapshot?, bool>? saved = null, Func<HardwareSnapshot?, bool>? available = null)
     {
         Accessible(button, title);
+        bool Available(HardwareSnapshot? s) => available?.Invoke(s) != false;
         button.Click += async (_, _) =>
         {
-            if (rendering || !CanEdit(latest)) return;
+            if (rendering || !Available(latest)) return;
             var command = edit();
+            if (!CanCommit(latest, command.Section)) return;
             bool next = button.IsChecked == true;
             if (command.Field == HardwareField.Phantom)
             {
@@ -1201,7 +1323,7 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
             int? value = read(s);
             button.IsChecked = value.HasValue ? value == 1 : null;
             bool needsWorkspace = edit().Field is HardwareField.Mute or HardwareField.Solo or HardwareField.Phase or HardwareField.Link;
-            button.IsEnabled = ControlsEnabled(s) && (!needsWorkspace || s!.Workspace is not null);
+            button.IsEnabled = ControlsEnabled(s) && Available(s) && (!needsWorkspace || s!.Workspace is not null);
             bool isSaved = value.HasValue && saved?.Invoke(s) == true;
             button.ToolTip = value.HasValue ? (isSaved ? L10n.Format("SavedStatus", title) : title) : L10n.Format("StatusPending", title);
             AutomationProperties.SetItemStatus(button, isSaved ? L10n.Text("Saved") : "");
@@ -1223,35 +1345,45 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
     }
 
     private FaderControl LevelControl(Func<HardwareEdit> edit, Func<HardwareSnapshot?, int?> read,
-        Func<HardwareEdit> muteEdit, Func<HardwareSnapshot?, int?> muted, int minimum = -90, string? name = null)
+        Func<HardwareEdit> muteEdit, Func<HardwareSnapshot?, int?> muted, int minimum = -90, string? name = null,
+        int maximum = 20, Func<HardwareSnapshot?, bool>? available = null, Func<int, string>? format = null)
     {
-        var fader = new FaderControl(name ?? L10n.Text("HardwareLevel"), displayReading: false, minimum: minimum, maximum: 20, displayMute: false);
+        var fader = new FaderControl(name ?? L10n.Text("HardwareLevel"), displayReading: false, minimum: minimum,
+            maximum: maximum, displayMute: false);
+        bool Available(HardwareSnapshot? s) => available?.Invoke(s) != false;
         var slider = fader.Slider;
         var toggle = fader.Mute!;
         slider.DimWhenDisabled = true;
         int Decode(double position) => position == slider.Minimum ? OffDb : (int)Math.Round(position, 0);
-        var active = WireGesture(slider, value => Commit(edit() with { Value = Decode(value) }));
+        void Display(int db, bool muted)
+        {
+            FaderControl.DisplayReading(fader.Reading, db, db == OffDb, muted);
+            if (format is not null) fader.Reading.Text = format(db);
+        }
+        var active = WireGesture(slider,
+            value => Available(latest) ? Commit(edit() with { Value = Decode(value) }) : Task.CompletedTask,
+            allowPreview: edit().Section == HardwareSection.Output);
         slider.ValueChanged += (_, _) =>
         {
-            if (active()) FaderControl.DisplayReading(fader.Reading, Decode(slider.Value), slider.Value == slider.Minimum, slider.IsMuted);
+            if (active()) Display(Decode(slider.Value), slider.IsMuted);
         };
         toggle.Click += async (_, _) =>
         {
-            if (!rendering) await Commit(muteEdit() with { Value = toggle.IsChecked == true ? 1 : 0 });
+            if (!rendering && Available(latest)) await Commit(muteEdit() with { Value = toggle.IsChecked == true ? 1 : 0 });
         };
         renderers.Add(s =>
         {
             int? value = read(s);
             int? flag = muted(s);
-            slider.IsEnabled = ControlsEnabled(s) && value.HasValue;
+            slider.IsEnabled = ControlsEnabled(s) && Available(s) && value.HasValue;
             slider.IsMuted = flag == 1;
             if (!active())
             {
                 slider.Value = value is int db && db != OffDb ? db : slider.Minimum;
-                if (value.HasValue) FaderControl.DisplayReading(fader.Reading, value.Value, value.Value == OffDb, flag == 1);
+                if (value.HasValue) Display(value.Value, flag == 1);
                 else fader.Reading.Text = "—";
             }
-            toggle.IsEnabled = ControlsEnabled(s) && s!.Workspace is not null;
+            toggle.IsEnabled = ControlsEnabled(s) && Available(s) && s!.Workspace is not null;
             toggle.IsChecked = flag.HasValue ? flag == 1 : null;
         });
         return fader;
@@ -1412,7 +1544,7 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
         return () => active;
     }
 
-    private FrameworkElement HardwareMeter(string left, string right, ushort leftKey, ushort rightKey)
+    private FrameworkElement HardwareMeter(string left, string right, ushort? leftKey, ushort? rightKey)
     {
         var row = GridWithColumns(new(MeterLabelWidth), new(1, GridUnitType.Star));
         row.Height = 16;
@@ -1432,7 +1564,7 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
         Put(row, meter, 1);
 
         renderers.Add(s => meter.Push(new(Level(leftKey), Level(rightKey))));
-        double Level(ushort key) => latest?.Meters.GetValueOrDefault(key, -120) ?? -120;
+        double Level(ushort? key) => key is ushort address ? latest?.Meters.GetValueOrDefault(address, -120) ?? -120 : -120;
         return row;
     }
 
@@ -1484,10 +1616,19 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
         (!readOnly || key == MonitorBlend || s.Workspace?.Values.ContainsKey(key) != true);
     private static int? Flag(HardwareLevel? value, Func<HardwareLevel, bool> read) => value is null ? null : read(value) ? 1 : 0;
     private bool CanEdit(HardwareSnapshot? s) => !preview && !readOnly && !resizeSuspended && !editingHardware && s?.Armed == true;
-    private bool ControlsEnabled(HardwareSnapshot? s) => CanEdit(s) || preview && s?.Armed == true;
+    private bool ControlsEnabled(HardwareSnapshot? s) => CanEdit(s) || preview && !readOnly && s?.Armed == true;
+
+    private bool CanCommit(HardwareSnapshot? snapshot, HardwareSection section) =>
+        CanEdit(snapshot) || preview && !readOnly && snapshot?.Armed == true &&
+        section == HardwareSection.Output && previewOutputEdit is not null;
 
     private async Task Commit(HardwareEdit edit)
     {
+        if (preview && CanCommit(latest, edit.Section) && previewOutputEdit is { } apply)
+        {
+            PreviewHardware(apply(edit));
+            return;
+        }
         var current = backend;
         if (current is null || closing || !CanEdit(latest)) return;
         editingHardware = true;
@@ -1645,11 +1786,8 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
             foreach (var update in renderers) update(latest);
         }
         finally { rendering = false; }
-        var sources = Destinations.Select((_, i) =>
-        {
-            ushort key = OutputSource((HardwareOutput)i);
-            return (Value(latest, key) ?? 0, IsObserved(latest, key));
-        }).ToArray();
+        var sources = AllOutputs.Select(output => (ReadOutputSource(latest, output) ?? 0,
+            IsOutputSourceObserved(latest, output))).ToArray();
         if (!sources.SequenceEqual(lastSources) || !ReferenceEquals(lastWorkspace, latest?.Workspace))
         {
             lastSources = sources;
@@ -1664,14 +1802,17 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
         HardwareLevel[] inputs = [new(-3), new(0), new(-12)];
         HardwareStereo Stereo(int db, bool muted = false, int pan = 100) =>
             new(new(db, Pan: pan, Muted: muted), new(db, Pan: pan, Muted: muted), true);
-        HardwareStereo[] outputs = [Stereo(0) with { Linked = false }, Stereo(-6), Stereo(-4), Stereo(-6), Stereo(0)];
+        HardwareStereo[] outputs = [Stereo(0) with { Linked = false }, Stereo(-6), Stereo(-4), Stereo(-6), Stereo(0), Stereo(-12)];
         HardwareStereo[][] mixes = Enumerable.Range(0, 4).Select(bus => Enumerable.Range(0, 6)
             .Select(source => Stereo(source < 2 ? -12 : 0, source >= 2 && source - 2 != bus, source == 0 ? 50 : 100)).ToArray()).ToArray();
         mixes[0][0] = mixes[0][0] with { Linked = false };
         mixes[0][3] = Stereo(0);
         mixes[0][4] = Stereo(0);
         int[] sources = [11, 11, 8, 9, 10];
-        var values = Destinations.Select((_, i) => (OutputSource((HardwareOutput)i), sources[i])).ToDictionary(x => x.Item1, x => x.Item2);
+        var values = AllOutputs.Where(output => (int)output < sources.Length && SupportsOutputSource(output))
+            .ToDictionary(OutputSource, output => sources[(int)output]);
+        foreach (var gate in new[] { HardwareField.Headphones, HardwareField.LineOut, HardwareField.Aux }.Where(SupportsMainGate))
+            values[MainGate(gate)] = gate == HardwareField.Aux ? 0 : 1;
         values[InputSwitch(HardwareInput.Analog1, HardwareInputSwitch.Monitor)] = 1;
         values[InputSwitch(HardwareInput.Analog2, HardwareInputSwitch.Monitor)] = 1;
         values[InputSwitch(HardwareInput.Analog1, HardwareInputSwitch.Phantom)] = 0;
@@ -1686,10 +1827,10 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
             [InputMeter(HardwareInput.Analog1)] = -18, [InputMeter(HardwareInput.Analog2)] = -30,
             [InputMeter(HardwareInput.Mobile)] = -26
         };
-        for (int i = 0; i < Destinations.Length; i++)
+        foreach (var output in AllOutputs.Where(SupportsOutputMeter))
         {
-            meters[OutputMeter((HardwareOutput)i, 0)] = -2 - i * 7;
-            meters[OutputMeter((HardwareOutput)i, 1)] = -14 - i * 5;
+            meters[OutputMeter(output, 0)] = -2 - (int)output * 7;
+            meters[OutputMeter(output, 1)] = -14 - (int)output * 5;
         }
         for (int i = 0; i < 4; i++)
         {
@@ -1726,12 +1867,33 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
         workspace.Mixes[0][3] = new(new(-12, Muted: true), new(-12, Pan: 52, Muted: true), true);
         workspace.Mixes[0][4] = new(new(-6, Pan: 62, Solo: true), new(-6, Solo: true), true);
         latest = snapshot with { Armed = armed };
-        SelectTab(1);
+        SelectTab(HardwareTab.Mixer);
     }
 
     internal (Popup Input, Popup Pan) PreviewPopovers() => (analogSettings, mobilePan);
     internal Popup PreviewMixPan(int source) => mixPans[source];
     internal bool PreviewPopoverIsOpen(Button anchor) => popovers.Any(item => item.Popup.IsOpen && item.Popup.PlacementTarget == anchor);
+
+    internal void PreviewOutputs()
+    {
+        var sample = PreviewSnapshot();
+        var workspace = sample.Workspace! with { OutputNames = new string[AllOutputs.Length] };
+        workspace.OutputNames[(int)HardwareOutput.Main] = "Studio Outputs";
+        workspace.OutputNames[(int)HardwareOutput.Optical] = "Optical DAC";
+        var values = new Dictionary<ushort, int>(sample.Values)
+        {
+            [OutputSource(HardwareOutput.Mobile)] = 7
+        };
+        if (SupportsOutputSource(HardwareOutput.Optical)) values[OutputSource(HardwareOutput.Optical)] = 11;
+        PreviewHardware(sample with { Workspace = workspace, Values = values, Armed = true });
+        SelectTab(HardwareTab.Outputs);
+    }
+
+    internal void ObservePreviewOutputEdits(Func<HardwareEdit, HardwareSnapshot> apply)
+    {
+        if (!preview) throw new InvalidOperationException("A preview window is required.");
+        previewOutputEdit = apply;
+    }
 
     internal void PreviewHardware(HardwareSnapshot snapshot)
     {

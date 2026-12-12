@@ -44,6 +44,18 @@ public sealed record HardwareStereo(HardwareLevel Left, HardwareLevel Right, boo
 
     public int PanPosition(int side) => side == 0 ? 100 - Left.Pan : Side(side).Pan;
 
+    internal HardwareStereo LinkPhysicalOutput()
+    {
+        int db = Math.Min(Left.Db, Right.Db);
+        bool muted = Left.Muted || Right.Muted;
+        return this with
+        {
+            Left = Left with { Db = db, Muted = muted },
+            Right = Right with { Db = db, Muted = muted },
+            Linked = true
+        };
+    }
+
     public HardwareStereo Change(HardwareEdit edit)
     {
         if (edit.Field == HardwareField.Link && edit.Value is 0 or 1) return this with { Linked = edit.Value == 1 };
@@ -63,6 +75,7 @@ public sealed record HardwareStereo(HardwareLevel Left, HardwareLevel Right, boo
 public sealed record HardwareWorkspace(string Name, HardwareLevel[] Inputs, HardwareStereo[][] Mixes,
     HardwareStereo[] Outputs, IReadOnlyDictionary<ushort, int> Values)
 {
+    public string[] OutputNames { get; init; } = [];
     public string? SourcePath { get; init; }
     internal string? FileContents { get; init; }
     internal DateTime SourceWriteTimeUtc { get; init; }

@@ -3,7 +3,7 @@ using System.Buffers.Binary;
 namespace ToppingEnhanced.Core.Hardware;
 
 public enum HardwareInput { Analog1, Mobile, Analog2 }
-public enum HardwareOutput { Main, Mobile, Loopback12, Loopback34, Loopback56 }
+public enum HardwareOutput { Main, Mobile, Loopback12, Loopback34, Loopback56, Optical = 5 }
 public enum HardwareInputSwitch { Monitor = 1, Phantom = 2, Instrument = 3 }
 public enum HardwareField
 {
@@ -20,12 +20,23 @@ public static class E2x2OtgHidProtocol
 {
     public const int ReportLength = 17;
     public const int OffDb = -111;
+    // Vendor output fader positions 1..90 encode -89..0 dB. Position 0 sends a zero coefficient.
+    public const int MinPhysicalOutputDb = -89;
+    public const int MaxPhysicalOutputDb = 0;
     public const ushort MonitorBlend = 0x3503;
     public const ushort PhoneGain = 0x3502;
     public const int UnityGain = 0x02000000;
     public static IReadOnlyList<int> SourceIds { get; } = Array.AsReadOnly(new[] { 1, 2, 3, 5, 7, 8, 9, 10, 11, 12, 13, 14 });
-    private static readonly ushort[] OutputSelectors = [0x3501, 0x3601, 0x5701, 0x5801, 0x5901];
-    private static readonly ushort[] OutputLevels = [0x3103, 0x3303, 0x5103, 0x5303, 0x5503];
+    private static readonly (ushort Source, ushort LeftGain, ushort RightGain, ushort LeftMeter, ushort RightMeter)[] OutputControls =
+    [
+        (0x3501, 0x3103, 0x3203, 0x3102, 0x3202),
+        (0x3601, 0x3303, 0x3403, 0x3302, 0x3402),
+        (0x5701, 0x5103, 0x5203, 0x5102, 0x5202),
+        (0x5801, 0x5303, 0x5403, 0x5302, 0x5402),
+        (0x5901, 0x5503, 0x5603, 0x5502, 0x5602),
+        // OUT56/S/PDIF (0x1273E0): source sender 0x127690, gain sender 0x180730, meter decoder 0x128020.
+        (0x5C01, 0x5A03, 0x5B03, 0x5A02, 0x5B02)
+    ];
 
     // Audited ToppingPro.exe amplitude table at RVAs 0x614DDA0 and 0x614DF60.
     private static readonly int[] Attenuation = [
@@ -76,13 +87,48 @@ public static class E2x2OtgHidProtocol
 
     public static ushort InputGain(HardwareInput input) => (ushort)(InputSwitch(input, HardwareInputSwitch.Monitor) + 4);
     public static ushort InputMeter(HardwareInput input) => (ushort)(InputGain(input) - 1);
-    public static ushort OutputSource(HardwareOutput output) => OutputSelectors[(int)output];
+    public static bool IsLoopbackOutput(HardwareOutput output) =>
+        output is HardwareOutput.Loopback12 or HardwareOutput.Loopback34 or HardwareOutput.Loopback56;
+
+    internal static int BoundOutputDb(HardwareOutput output, int db) =>
+        db == OffDb || IsLoopbackOutput(output) ? db : Math.Clamp(db, MinPhysicalOutputDb, MaxPhysicalOutputDb);
+
+    private static bool HasOutputControls(HardwareOutput output) => (uint)output < OutputControls.Length;
+    public static bool SupportsOutputSource(HardwareOutput output) =>
+        HasOutputControls(output) && OutputControls[(int)output].Source != 0;
+    public static bool SupportsOutputGain(HardwareOutput output) =>
+        HasOutputControls(output) && OutputControls[(int)output] is { LeftGain: not 0, RightGain: not 0 };
+    public static bool SupportsOutputMeter(HardwareOutput output) =>
+        HasOutputControls(output) && OutputControls[(int)output] is { LeftMeter: not 0, RightMeter: not 0 };
+
+    public static ushort OutputSource(HardwareOutput output) => SupportsOutputSource(output)
+        ? OutputControls[(int)output].Source : throw new ArgumentOutOfRangeException(nameof(output));
+
     public static ushort OutputGain(HardwareOutput output, int side)
     {
+        if (!SupportsOutputGain(output)) throw new ArgumentOutOfRangeException(nameof(output));
         CheckSide(side);
-        return (ushort)(OutputLevels[(int)output] + (side << 8));
+        var controls = OutputControls[(int)output];
+        return side == 0 ? controls.LeftGain : controls.RightGain;
     }
-    public static ushort OutputMeter(HardwareOutput output, int side) => (ushort)(OutputGain(output, side) - 1);
+
+    public static ushort OutputMeter(HardwareOutput output, int side)
+    {
+        if (!SupportsOutputMeter(output)) throw new ArgumentOutOfRangeException(nameof(output));
+        CheckSide(side);
+        var controls = OutputControls[(int)output];
+        return side == 0 ? controls.LeftMeter : controls.RightMeter;
+    }
+
+    // E2x2 OTG OUT12 gate sender 0x1802F0 uses active-high flags for these independent destinations.
+    public static bool SupportsMainGate(HardwareField field) => field is HardwareField.Headphones or HardwareField.LineOut or HardwareField.Aux;
+    public static ushort MainGate(HardwareField field) => field switch
+    {
+        HardwareField.Headphones => 0x3701,
+        HardwareField.LineOut => 0x3703,
+        HardwareField.Aux => 0x3705,
+        _ => throw new ArgumentOutOfRangeException(nameof(field))
+    };
     public static ushort PlaybackMeter(int pair, int side)
     {
         CheckSide(side);
@@ -104,14 +150,14 @@ public static class E2x2OtgHidProtocol
 
     public static bool IsMeter(ushort id) => id is 0x2104 or 0x2204 or 0x2304 ||
         (id & 0xff) == 1 && (id >> 8) is >= 0x41 and <= 0x48 ||
-        (id & 0xff) == 2 && ((id >> 8) is >= 0x31 and <= 0x34 or >= 0x51 and <= 0x56);
+        (id & 0xff) == 2 && ((id >> 8) is >= 0x31 and <= 0x34 or >= 0x51 and <= 0x56 or 0x5A or 0x5B);
 
     public static bool IsStateFeedback(HidMessage message) => message.Selector switch
     {
         MonitorBlend => message.Value is >= 0 and <= 100,
         0x2101 or 0x2102 or 0x2103 or 0x2201 or 0x2301 or 0x2302 or 0x2303 or PhoneGain
             or 0x3701 or 0x3703 or 0x3705 => message.Value is 0 or 1,
-        _ => OutputSelectors.Contains(message.Selector) && SourceIds.Contains(message.Value)
+        _ => OutputControls.Any(output => output.Source == message.Selector) && SourceIds.Contains(message.Value)
     };
     internal static bool IsWritableScalar(HidMessage message) =>
         message.Selector != MonitorBlend && IsStateFeedback(message);

@@ -83,14 +83,18 @@ public sealed class HardwareTests
         await backend.EditAsync(new(HardwareSection.Output, HardwareField.Source, 12, index));
         Assert.Equal(new HidMessage((ushort)sourceId, 12), Assert.Single(Decode(hid.Writes)));
         await backend.EditAsync(new(HardwareSection.Output, HardwareField.Link, 1, index));
-        Assert.Single(hid.Writes);
+        int gainStart = IsLoopbackOutput(output) ? 1 : 3;
+        Assert.Equal(gainStart, hid.Writes.Length);
+        if (!IsLoopbackOutput(output))
+            Assert.Equal(new HidMessage[] { new((ushort)left, UnityGain), new((ushort)right, UnityGain) },
+                Decode(hid.Writes).Skip(1));
         await backend.EditAsync(new(HardwareSection.Output, HardwareField.Level, -6, index));
         await backend.EditAsync(new(HardwareSection.Output, HardwareField.Mute, 1, index));
         await backend.EditAsync(new(HardwareSection.Output, HardwareField.Mute, 0, index));
         Assert.Equal(
             [new((ushort)left, LinearGain(-6)), new((ushort)right, LinearGain(-6)), new((ushort)left, 0), new((ushort)right, 0),
              new((ushort)left, LinearGain(-6)), new((ushort)right, LinearGain(-6))],
-            Decode(hid.Writes).Skip(1));
+            Decode(hid.Writes).Skip(gainStart));
     }
 
     [Fact]

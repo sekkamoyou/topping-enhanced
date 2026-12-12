@@ -95,23 +95,25 @@ public sealed class HardwareStateStore
             values[selector] = resolve(scalar + selector, value,
                 candidate => E2x2OtgHidProtocol.IsStateFeedback(new(selector, candidate)));
 
-        HardwareLevel Level(HardwareLevel level, string key) => level with
+        HardwareLevel Level(HardwareLevel level, string key, HardwareOutput? output = null) => level with
         {
-            Db = resolve(key + "/db", level.Db, db => db is >= E2x2OtgHidProtocol.OffDb and <= 20),
+            Db = OutputDb(resolve(key + "/db", level.Db, db => db is >= E2x2OtgHidProtocol.OffDb and <= 20), output),
             Pan = resolve(key + "/pan", level.Pan, pan => pan is >= 0 and <= 100),
             Muted = Flag(key + "/mute", level.Muted),
             Solo = Flag(key + "/solo", level.Solo),
             Phase = Flag(key + "/phase", level.Phase)
         };
+        static int OutputDb(int db, HardwareOutput? output) =>
+            output is { } hardware ? E2x2OtgHidProtocol.BoundOutputDb(hardware, db) : db;
         bool Flag(string key, bool value) => resolve(key, value ? 1 : 0, candidate => candidate is 0 or 1) == 1;
-        HardwareStereo Stereo(HardwareStereo stereo, string key) =>
-            new(Level(stereo.Left, key + "/left"), Level(stereo.Right, key + "/right"), Flag(key + "/link", stereo.Linked));
+        HardwareStereo Stereo(HardwareStereo stereo, string key, HardwareOutput? output = null) =>
+            new(Level(stereo.Left, key + "/left", output), Level(stereo.Right, key + "/right", output), Flag(key + "/link", stereo.Linked));
 
         return source with
         {
             Inputs = source.Inputs.Select((level, index) => Level(level, $"input/{index}")).ToArray(),
             Mixes = source.Mixes.Select((mix, bus) => mix.Select((strip, index) => Stereo(strip, $"mix/{bus}/{index}")).ToArray()).ToArray(),
-            Outputs = source.Outputs.Select((strip, index) => Stereo(strip, $"output/{index}")).ToArray(),
+            Outputs = source.Outputs.Select((strip, index) => Stereo(strip, $"output/{index}", (HardwareOutput)index)).ToArray(),
             Values = values
         };
     }
