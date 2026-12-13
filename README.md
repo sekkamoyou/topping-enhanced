@@ -47,6 +47,43 @@ If Windows blocks a topology restart, close the audio app using the device. The 
 
 If an expansion does not work with your driver, quit the app, open an administrator terminal in the extracted package folder, and run `setup.cmd -RestoreLegacyPool`. This restores the pool recorded before the expansion. It requires a matching expansion backup for the same device and USB port. A fresh full installation has no prior pool to restore.
 
+## Stream Deck
+
+1. Use TOPPING Enhanced Mixer 1.2.0 or later and Stream Deck 7.6 or later on Windows. Open `com.sekkamoyou.topping-enhanced.streamDeckPlugin` from the same release as the mixer ZIP and confirm in Stream Deck. The plugin has its own version number. [GitHub releases](https://github.com/sekkamoyou/topping-enhanced/releases)
+2. Run both apps as the same Windows user with normal privileges. In the mixer, turn on **Settings → Stream Deck Integration**. This local connection is off by default.
+3. In Stream Deck, drag an action from **TOPPING Enhanced Mixer** onto a key and choose its target or mode in the action settings.
+
+**Volume** raises, lowers, or sets the level. **Mute** toggles, mutes, or unmutes. **Select Target** sets the target for shared controls on that device. **Level Meter** shows the reported signal level when available. **Output Switch** controls the Headphones, TRS, or AUX switch. **Mixer Window** shows or hides the mixer. These six actions work on keys.
+
+### Stream Deck Neo quick start
+
+1. Select **Stream Deck Neo** in the Stream Deck app. Put four **Select Target** actions across the top row and choose a fixed target for each, such as Discord, Game, Music, and Browser. Use **Icon** and **Label** to personalize each selector. The label also appears on the Infobar when that selector is active. The mixer keeps the original channel name.
+2. Set up the bottom row from left to right.
+
+   | Key | Action | Setting |
+   | --- | --- | --- |
+   | 1 | **Volume** | **Decrease volume**, 1 dB |
+   | 2 | **Mute** | **Toggle mute** |
+   | 3 | **Volume** | **Increase volume**, 1 dB |
+   | 4 | **Mixer Window** | **Show mixer** or **Hide mixer** |
+
+   Set the two Volume keys and the Mute key to **Selected target on this Stream Deck**. Mixer Window applies to the whole mixer. Set **Key layout** to **Auto**, or choose **Compact** to keep the small key layout on this page.
+
+3. Drag **Mixer Infobar** onto the display below the eight keys. Leave its target at **Selected target on this Stream Deck**, then press a selector to show that target's state. The Infobar is display-only. It shows separate L/R signal levels when the mixer reports both, along with the target's status, including locked or offline. Choose a fixed target such as the Stream Mix master or a hardware output to keep that target on the Infobar.
+
+On Neo, bind a **Select Target** key to V3/4 playback on the Playback page and another to the V3/4 send on the Stream Mix page. Set both pages’ Infobar, Volume, and Mute to **Selected target on this Stream Deck**. V3/4 follows in both directions when the destination page has exactly one available matching selector. With no unique available match, select a target again.
+
+### Fixed keys, shared keys, and dials
+
+- **Fixed keys.** Set a **Mute** key to your Discord playback channel and choose **Toggle mute**. Add **Volume** keys for the same channel with **Increase volume** and **Decrease volume**, each with a 1 dB step.
+- **Shared controls.** Give Discord and Game their own **Select Target** keys. Set your Volume, Mute, or Level Meter keys to **Selected target on this Stream Deck**. Press a selector first to choose which channel the shared keys control.
+- **Key display.** **Auto** uses compact keys while Mixer Infobar is active on the Neo, and detailed keys elsewhere. Choose **Compact** or **Detail** on any supported key-based model to set the style manually. The key layout keeps the action icon visible.
+- **Stream Deck +.** Add **Volume** to a dial. Turn for 1 dB per tick or press and turn for 5 dB. Press and release without turning to toggle mute. Tap the dial's touch strip to reset to the configured level (0 dB by default).
+
+For optical S/PDIF, use the **SPDIF OUT** strip in **Hardware Outputs** to configure the source, then bind its level or mute in Stream Deck when that output is available. For OBS, use the [Stream Mix](#stream-mix-for-obs) master or a channel's Stream Mix send as the target. OBS still captures from the **Stream Mix** recording endpoint.
+
+Hardware control starts locked. Unlock the hardware deck in the mixer to change a hardware target from Stream Deck. For an output or hardware loopback with L/R linked, select the paired target. With L/R unlinked, select its left or right target. Changing LINK disables bindings for the inactive target form and retains the saved binding. Use the mixer for source routing, device setup, and 48V controls.
+
 ## Hardware and presets
 
 Hardware controls start locked. Use the padlock to edit them. Every 48V change asks for confirmation. Sample rate and ASIO buffer are in the shared hardware deck header.
@@ -83,12 +120,14 @@ Install the [.NET 9 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/9.0)
 $env:TOPPING_LIVE_SMOKE = '0'
 dotnet build app/ToppingEnhanced.sln -c Release
 dotnet test app/ToppingEnhanced.sln -c Release --filter 'FullyQualifiedName!~LiveSmokeTests'
-node --test
+node --test test/phase1.test.mjs
 .\launch-mixer.cmd --mock --read-only
 .\scripts\package-release.ps1
 ```
 
 Run `launch-mixer.cmd` without flags to use a connected interface. Packaging runs an offline preview and writes `dist/ToppingEnhanced-win-x64.zip`. See [Architecture](docs/ARCHITECTURE.md) for the signal paths and state files.
+
+The Stream Deck plugin uses Node.js 24 and Elgato's Stream Deck SDK 3.x. In `plugins/streamdeck`, run `npm ci`, `npm test`, then `npm run package`. This builds and tests the plugin, then validates and packs it with the project-local Elgato CLI. The installer goes into `plugins/streamdeck/dist`.
 
 ## License
 

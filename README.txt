@@ -42,6 +42,34 @@ terminal in this folder. Run setup.cmd -RestoreLegacyPool and confirm.
 Use the original USB port. A matching backup from an earlier expansion
 is required.
 
+Stream Deck
+
+Use Stream Deck 7.6 or later. Open the separate
+com.sekkamoyou.topping-enhanced.streamDeckPlugin file from this release.
+The plugin has its own version number.
+Run both apps as the same Windows user with normal privileges and turn on
+Settings → Stream Deck Integration in the mixer. It is off by default.
+
+On Neo, add four Select Target keys across the top. Give each a fixed
+target, with an optional icon and short label. Across the bottom, add
+Volume (Decrease volume), Mute (Toggle mute), Volume (Increase volume),
+and Mixer Window (Show mixer or Hide mixer). Set both Volume keys and
+Mute to Selected target on this Stream Deck. Drag Mixer Infobar onto
+the display below the keys and leave its target on the same shared option,
+or choose a fixed target. The display-only action shows status and L/R
+signal levels when both are available. The selected key's display label
+leaves the mixer channel name intact.
+
+Auto uses compact keys when Mixer Infobar is active on Neo and detailed
+keys elsewhere. Choose Compact or Detail to set the key layout manually.
+On other models you can also bind a key directly to a fixed target.
+On Stream Deck +, add Volume to a dial for 1 dB per tick, 5 dB per
+pressed tick, press-to-mute, and a touch reset (0 dB by default).
+
+Unlock the hardware deck to adjust a hardware target. For optical output,
+choose the available SPDIF OUT target. Use Stream Mix master or sends to
+adjust the OBS feed. Set device options and routing in the mixer.
+
 한국어
 
 1. TOPPING USB 드라이버 5.74를 설치하고 E2x2 OTG를 연결합니다.
@@ -82,6 +110,33 @@ Stream Mix를 선택하세요. 기존 풀에서 스트림 믹스를 쓰려면 �
 확장 전 풀로 돌아가려면 앱을 종료하고 압축을 푼 폴더에서 관리자 터미널을
 열어 setup.cmd -RestoreLegacyPool을 실행하고 확인합니다. 원래 USB 포트에
 연결하고, 이전 확장 과정에서 생성된 백업을 사용하세요.
+
+Stream Deck
+
+Stream Deck 7.6 이상이 필요합니다. 같은 릴리스의 별도 파일인
+com.sekkamoyou.topping-enhanced.streamDeckPlugin을 열어 설치합니다.
+플러그인은 믹서와 버전을 따로 관리합니다.
+두 앱을 같은 Windows 사용자 계정에서 일반 권한으로 실행하고 믹서의
+설정 → Stream Deck 연동을 켭니다. 이 연결은 기본으로 꺼져 있습니다.
+
+Neo의 위쪽 키 네 개에 대상 선택을 배치하고 각 키에 고정 대상을 지정합니다.
+아이콘과 짧은 표시 이름도 지정할 수 있습니다. 아래쪽에는 왼쪽부터
+볼륨 낮추기, 음소거 전환, 볼륨 높이기, 믹서 표시 또는 믹서 숨기기를
+배치합니다. 두 볼륨 키와 음소거 키에는 이 Stream Deck에서 선택한 대상을
+지정합니다. 키 아래 화면에 믹서 인포바를 배치하고 같은 공용 대상 옵션을
+선택하거나 고정 대상을 지정합니다. 표시용 인포바에는 상태와 수신 가능한 L/R
+신호 레벨이 표시됩니다. 선택 키의 표시 이름을 바꿔도 믹서의 채널 이름은
+그대로입니다.
+
+키 레이아웃의 자동은 Neo에서 믹서 인포바가 표시될 때 간결한 방식을,
+그 외에는 자세한 방식을 사용합니다. 간결하게나 자세히를 직접 고를 수도 있습니다.
+다른 모델에서도 키에 고정 대상을 바로 지정할 수 있습니다. Stream Deck +의
+다이얼에 볼륨을 배치하면 한 칸당 1 dB, 누른 채 돌릴 때는 5 dB씩 조절하며,
+누르면 음소거를 전환하고 터치하면 설정값으로 복원합니다 (기본값 0 dB).
+
+하드웨어를 조절할 때만 잠금을 해제하세요.
+광 출력은 사용할 수 있는 SPDIF OUT 대상을, OBS 피드는 스트림 믹스
+마스터나 전송을 고릅니다. 장치 설정과 라우팅은 믹서에서 조작합니다.
 
 setup.cmd -CheckOnly -Lang en
 uninstall.cmd -CheckOnly -Lang ko
