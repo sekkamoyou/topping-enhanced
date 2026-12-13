@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
@@ -54,7 +55,8 @@ public partial class MainWindow : Window
         InlineEndpointName Title, Button Options, Button Slot, ScrollViewer ChannelList, FaderControl Master, LedMeter Meter, DockPanel Body, DawView Daw);
     private sealed record Frame(string? Version, PlaybackState? Read, bool Applied, bool Metering, PlaybackMeters? Meters,
         RouteWeight[]? Map, Exception? Error = null, bool[]? Isolation = null, string? MeteringError = null,
-        bool StreamMixAvailable = false, StreamPoolProvisioning? StreamPool = null);
+        bool StreamMixAvailable = false, StreamPoolProvisioning? StreamPool = null, bool DeckSkipped = false,
+        long? MeterSampleAt = null);
     private sealed record StreamSend(TextBlock Name, FaderControl Fader);
     private sealed record StreamView(FaderControl Master, LedMeter Meter, TextBlock EndpointStatus, ScrollViewer Sends,
         Dictionary<int, StreamSend> Channels);
@@ -154,8 +156,13 @@ public partial class MainWindow : Window
         InitializeComponent();
         noticeTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(250) };
         noticeTimer.Tick += (_, _) => ExpireNotice(Environment.TickCount64);
-        Closed += (_, _) => noticeTimer.Stop();
+        Closed += (_, _) =>
+        {
+            noticeTimer.Stop();
+            StopStreamDeck();
+        };
         endpointAccess = mock || preview ? null : new WindowsEndpointAccess();
+        streamDeckAllowed = !readOnly && endpointAccess is { IsElevated: false };
         endpointVisibility = new VirtualEndpointVisibility(endpointAccess, readOnly, preview, mock);
         if (!preview)
         {
@@ -225,6 +232,7 @@ public partial class MainWindow : Window
         timer.Tick += (_, _) => _ = ExchangeAsync();
         timer.Start();
         hardware.Start();
+        if (streamDeckAllowed && config.StreamDeckEnabled) StartStreamDeck(StreamDeckProtocol.PipeName);
     }
 
     private void BuildMixerView()
@@ -1155,16 +1163,19 @@ public partial class MainWindow : Window
             if (store is not null) store.Save(config);
             else if (preview) previewStreamPersistence?.Invoke(config);
             streamPreferencesDirty = false;
+            ClearUnsavedStreamDeckOptOut();
             return true;
         }
         catch (Exception error) when (Expected(error))
         {
-            Report("ConfigSaveFailed", error);
+            string noticeKey = streamDeckOptOutUnsaved ? StreamDeckDisableSaveFailed : "ConfigSaveFailed";
+            if (preview && previewStreamPersistence is not null) Notify(noticeKey);
+            else Report(noticeKey, error);
             return false;
         }
     }
 
-    private async Task ExchangeAsync()
+    private async Task ExchangeAsync(CancellationToken deckCancellation = default)
     {
         if (closing || changingPairs || exchange is not null) return;
         long now = Environment.TickCount64;
@@ -1190,12 +1201,26 @@ public partial class MainWindow : Window
         enableMeters = false;
         applyLayout = false;
         applyPreset = false;
-        var current = Task.Run(() => RunExchange(baseline, model, requested, desiredSlots, apply, layout, preset,
-            sync && !apply && !activityChanged, activate, readMap, checkDevice, reset, activityChanged));
+        var current = Task.Run(() =>
+        {
+            if (deckCancellation.IsCancellationRequested) return new Frame(null, null, false, false, null, null, DeckSkipped: true);
+            return RunExchange(baseline, model, requested, desiredSlots, apply, layout, preset,
+                sync && !apply && !activityChanged, activate, readMap, checkDevice, reset, activityChanged);
+        });
         exchange = current;
         try
         {
             var frame = await current;
+            if (frame.DeckSkipped)
+            {
+                deviceChanged |= checkDevice;
+                resetDeviceSession |= reset;
+                reread |= sync;
+                enableMeters |= activate;
+                applyLayout |= layout;
+                applyPreset |= preset;
+                return;
+            }
             exchanged = true;
             if (closing) return;
             bool wasOnline = online;
@@ -1303,6 +1328,7 @@ public partial class MainWindow : Window
             if (online) UpdateStreamPoolNotice();
             if (availabilityChanged || isolationChanged && frame.Read is null) Render();
             if (frame.Metering && notice?.Key is "MeterOffNotice" or "DspMeterUnavailable") Notify("");
+            deckMeterSampleAt = frame.MeterSampleAt;
             PushMeters(frame.Meters);
             if (frame.Map is { } weights)
             {
@@ -1437,6 +1463,7 @@ public partial class MainWindow : Window
             long now = Environment.TickCount64;
             var (meteringActive, meteringError) = metering.Refresh(router, now, newConnection, activate);
             var meters = meteringActive ? router.ReadMeters() : null;
+            long? meterSampleAt = meters is null ? null : Environment.TickCount64;
             bool[]? isolation = null;
             if (newConnection || sync || didApply || now >= nextIsolationRead)
             {
@@ -1452,7 +1479,8 @@ public partial class MainWindow : Window
             var pool = !router.StreamMixAvailable && !readOnly && (newConnection || checkDevice)
                 ? endpointAccess?.ReadStreamPool(driver.InstanceId, resizeBackupRoot) : null;
             return new(driver.DriverVersion, read, didApply, meteringActive, meters, weights,
-                Isolation: isolation, MeteringError: meteringError, StreamMixAvailable: router.StreamMixAvailable, StreamPool: pool);
+                Isolation: isolation, MeteringError: meteringError, StreamMixAvailable: router.StreamMixAvailable, StreamPool: pool,
+                MeterSampleAt: meterSampleAt);
         }
         catch (Exception error) when (Expected(error))
         {
@@ -1788,6 +1816,7 @@ public partial class MainWindow : Window
         };
         ToolTipService.SetShowOnDisabled(stream, true);
         menu.Items.Add(stream);
+        AddStreamDeckSetting(menu);
         if (!streamMixAvailable && state.StreamMix.Enabled && CanExpandDriverPool)
             Item(menu, L10n.Text("StreamMixUpgrade"), () => _ = ExpandDriverPoolAsync(forStreamMix: true));
         if (PoolAction == StreamPoolAction.RetryRestart)
@@ -2224,6 +2253,7 @@ public partial class MainWindow : Window
     {
         if (exiting || changingPairs) return;
         exiting = true;
+        StopStreamDeck();
         timer?.Stop();
         _ = endpointVisibility.StopAsync();
         hardware.Disarm();

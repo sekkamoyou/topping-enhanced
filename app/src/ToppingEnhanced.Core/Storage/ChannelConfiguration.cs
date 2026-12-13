@@ -11,6 +11,7 @@ public sealed record ChannelConfiguration(PlaybackState Playback, bool HasLayout
     string Language = "auto", int[]? ActiveVirtualSlots = null)
 {
     public bool UsesNeutralPlaybackDefaults { get; init; }
+    public bool StreamDeckEnabled { get; init; }
 
     public static ChannelConfiguration Default(int pairs = VirtualChannels.DefaultVirtualPairs) => new(PlaybackState.Starter(pairs), false,
         new bool[pairs], new bool[pairs], ActiveVirtualSlots: Enumerable.Range(0, pairs).ToArray()) { UsesNeutralPlaybackDefaults = true };

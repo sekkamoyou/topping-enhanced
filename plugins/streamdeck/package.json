@@ -1,0 +1,26 @@
+{
+  "name": "topping-enhanced-stream-deck",
+  "version": "0.8.0",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node tooling/build.mjs",
+    "test": "npm run typecheck && npm run build && node --test checks/*.test.ts",
+    "validate": "streamdeck validate com.sekkamoyou.topping-enhanced.sdPlugin --no-update-check",
+    "package": "npm run build && npm run validate && streamdeck pack com.sekkamoyou.topping-enhanced.sdPlugin --output dist --force --no-update-check"
+  },
+  "dependencies": {
+    "@elgato/streamdeck": "3.0.8"
+  },
+  "devDependencies": {
+    "@elgato/cli": "1.10.7",
+    "@types/node": "24.19.5",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3"
+  }
+}

@@ -1,14 +1,30 @@
 #Requires -Version 5.1
 [CmdletBinding()]
-param([Alias('DryRun')][switch]$CheckOnly, [string]$DotNet)
+param([Alias('DryRun')][switch]$CheckOnly, [string]$DotNet, [string]$ReleaseVersion)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $name = 'ToppingEnhanced-win-x64'
 $dist = Join-Path $root 'dist'
 $exe = 'ToppingEnhanced.App.exe'
+$project = Join-Path $root 'app\src\ToppingEnhanced.App\ToppingEnhanced.App.csproj'
 $files = @('setup.cmd', 'uninstall.cmd', 'README.txt', 'LICENSE', 'scripts\setup.ps1', 'scripts\uninstall.ps1',
     'scripts\deployment.ps1', 'scripts\rollback.ps1', 'scripts\setup-strings.ps1')
+
+$numericVersion = $null
+if ($PSBoundParameters.ContainsKey('ReleaseVersion')) {
+    $part = '(?:0|[1-9][0-9]*)'
+    if ($ReleaseVersion -cnotmatch "\A(?<base>$part\.$part\.$part)(?:-beta\.$part)?\z") {
+        throw 'ReleaseVersion must be X.Y.Z or X.Y.Z-beta.N.'
+    }
+    $baseVersion = $Matches['base']
+    [xml]$projectXml = [IO.File]::ReadAllText($project)
+    $declaredVersions = $projectXml.SelectNodes('/Project/PropertyGroup/Version')
+    if ($declaredVersions.Count -ne 1 -or $declaredVersions[0].InnerText.Trim() -cne $baseVersion) {
+        throw "ReleaseVersion '$ReleaseVersion' does not match the mixer project version."
+    }
+    $numericVersion = "$baseVersion.0"
+}
 
 function Assert-ReleaseTree([string]$Path, [string[]]$Expected, [string[]]$Optional = @()) {
     $actual = @(Get-ChildItem -LiteralPath $Path -Recurse -Force | ForEach-Object {
@@ -85,16 +101,22 @@ $stagedZip = Join-Path $work "$name.zip"
 
 try {
     Write-Host 'Publishing a framework-dependent single file. The .NET SDK restricts bundle compression to self-contained builds (NETSDK1176).'
-    $project = Join-Path $root 'app\src\ToppingEnhanced.App\ToppingEnhanced.App.csproj'
     $publishArgs = @('-c', 'Release', '-r', 'win-x64', '--self-contained', 'false', '-p:PublishSingleFile=true',
         '-p:IncludeNativeLibrariesForSelfExtract=true', '-p:EnableCompressionInSingleFile=false', '-p:DebugType=None',
         '-p:DebugSymbols=false', '-o', $publish)
+    if ($ReleaseVersion) {
+        $publishArgs += @("-p:Version=$ReleaseVersion", "-p:InformationalVersion=$ReleaseVersion")
+    }
     & $DotNet publish $project @publishArgs
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed (exit $LASTEXITCODE)." }
 
     Assert-ReleaseTree $publish @($exe)
     $binary = Get-Item -LiteralPath (Join-Path $publish $exe)
     if ($binary.Length -lt 100KB -or $binary.Length -gt 15MB) { throw "Unexpected executable size: $($binary.Length) bytes." }
+    if ($ReleaseVersion -and ($binary.VersionInfo.ProductVersion -cne $ReleaseVersion -or
+        $binary.VersionInfo.FileVersion -cne $numericVersion)) {
+        throw "Expected product version '$ReleaseVersion' and file version '$numericVersion'. Found '$($binary.VersionInfo.ProductVersion)' and '$($binary.VersionInfo.FileVersion)'."
+    }
     Copy-Item -LiteralPath $binary.FullName -Destination (Join-Path $staged $exe)
     foreach ($file in $files) { Copy-Item -LiteralPath (Join-Path $root $file) -Destination (Join-Path $staged $file) }
     Assert-ReleaseTree $staged $expectedPackage

@@ -1,0 +1,39 @@
+{
+    "Name": "TOPPING Enhanced Mixer",
+    "Description": "Control TOPPING Enhanced Mixer from your Stream Deck.",
+    "com.sekkamoyou.topping-enhanced.volume": {
+        "Name": "Volume",
+        "Tooltip": "Adjust a mixer level or set it to a specific dB value.",
+        "Encoder": {
+            "TriggerDescription": {
+                "Rotate": "Adjust volume",
+                "Push": "Toggle mute",
+                "Touch": "Reset level"
+            }
+        }
+    },
+    "com.sekkamoyou.topping-enhanced.mute": {
+        "Name": "Mute",
+        "Tooltip": "Toggle mute, mute, or unmute a mixer target."
+    },
+    "com.sekkamoyou.topping-enhanced.select": {
+        "Name": "Select Target",
+        "Tooltip": "Choose what shared controls on this Stream Deck will target."
+    },
+    "com.sekkamoyou.topping-enhanced.meter": {
+        "Name": "Level Meter",
+        "Tooltip": "Display the selected mixer's signal level when available."
+    },
+    "com.sekkamoyou.topping-enhanced.gate": {
+        "Name": "Output Switch",
+        "Tooltip": "Switch the headphones, TRS, or AUX output on or off."
+    },
+    "com.sekkamoyou.topping-enhanced.window": {
+        "Name": "Mixer Window",
+        "Tooltip": "Show or hide the TOPPING Enhanced Mixer window."
+    },
+    "com.sekkamoyou.topping-enhanced.infobar": {
+        "Name": "Mixer Infobar",
+        "Tooltip": "Show a selected or fixed mixer target on Stream Deck Neo."
+    }
+}
