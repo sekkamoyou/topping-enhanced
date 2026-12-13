@@ -2,10 +2,10 @@ name: Windows CI and Release
 
 on:
   push:
-    branches: [main]
+    branches: [main, beta, 'dev/**']
     tags: ['v*']
   pull_request:
-    branches: [main]
+    branches: [beta, main]
 
 permissions:
   contents: read
@@ -16,9 +16,14 @@ env:
 jobs:
   windows:
     runs-on: windows-latest
+    outputs:
+      release_branch: ${{ steps.tag.outputs.branch }}
+      release_commit: ${{ steps.tag.outputs.commit }}
+      release_tag_object: ${{ steps.tag.outputs.tag_object }}
     steps:
       - uses: actions/checkout@v5
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Check repository hygiene
         shell: pwsh
@@ -26,17 +31,58 @@ jobs:
           $tracked = @(git -c core.quotePath=false ls-files)
           if ($LASTEXITCODE -ne 0) { throw 'Unable to list tracked files.' }
           $forbidden = @($tracked | Where-Object {
-            $_ -match '\.(sys|msi|cab|cat|inf|reg|tpwork|fig|dll|exe|bak)$' -or
-            $_ -match '(^|/)(_inspect|backups|build|dist|bin|obj|\.vs|\.vscode|TestResults)(/|$)|^docs/(mockups|design)/'
+            $_ -match '\.(sys|msi|cab|cat|inf|reg|tpwork|fig|dll|exe|bak|streamDeckPlugin)$' -or
+            $_ -match '(^|/)(_inspect|backups|build|dist|bin|obj|node_modules|\.vs|\.vscode|TestResults)(/|$)|^docs/(mockups|design)/'
           })
           if ($forbidden.Count) { throw "Forbidden tracked files:`n$($forbidden -join "`n")" }
+      - name: Validate release tag
+        id: tag
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $part = '(?:0|[1-9][0-9]*)'
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -cnotmatch "\Av$part\.$part\.$part(?:-beta\.$part)?\z") {
+            throw 'Tags must be vX.Y.Z or vX.Y.Z-beta.N.'
+          }
+          $version = $tag.Substring(1)
+          $branch = if ($version.Contains('-beta.')) { 'beta' } else { 'main' }
+
+          if ($env:GITHUB_SHA -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Invalid event commit.' }
+          $eventCommit = git rev-parse --verify "$($env:GITHUB_SHA)^{commit}"
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to resolve the event commit.' }
+          $tagObject = git rev-parse --verify "refs/tags/$tag"
+          if ($LASTEXITCODE -ne 0 -or $tagObject -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Unable to resolve the release tag.' }
+          $tagCommit = git rev-parse --verify "refs/tags/$tag^{commit}"
+          if ($LASTEXITCODE -ne 0 -or $tagCommit -cne $eventCommit) { throw 'Release tag differs from the event commit.' }
+          $headCommit = git rev-parse --verify HEAD
+          if ($LASTEXITCODE -ne 0 -or $headCommit -cne $tagCommit) { throw 'Checkout differs from the release tag.' }
+          git merge-base --is-ancestor $tagCommit "refs/remotes/origin/$branch"
+          if ($LASTEXITCODE -ne 0) { throw "Tag '$tag' must be on origin/$branch history." }
+
+          ./scripts/package-release.ps1 -CheckOnly -ReleaseVersion $version
+          @("version=$version", "branch=$branch", "commit=$tagCommit", "tag_object=$tagObject") |
+            Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 9.0.x
       - name: Run offline unit tests
         run: dotnet test app/ToppingEnhanced.sln -c Release --filter 'FullyQualifiedName!~LiveSmokeTests' -warnaserror
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
       - name: Run offline Node tests
-        run: node --test
+        run: node --test "test/*.test.mjs"
+      - name: Install Stream Deck build dependencies
+        working-directory: plugins/streamdeck
+        run: npm ci
+      - name: Build and test the Stream Deck plugin
+        working-directory: plugins/streamdeck
+        run: npm test
+      - name: Validate and pack the Stream Deck plugin with Elgato CLI
+        working-directory: plugins/streamdeck
+        run: npm run package
       - name: Check Windows PowerShell script syntax
         shell: powershell
         run: |
@@ -51,34 +97,47 @@ jobs:
           }
       - name: Build and smoke-test the package
         shell: powershell
+        env:
+          RELEASE_VERSION: ${{ steps.tag.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
-          ./scripts/package-release.ps1
+          $packageOptions = @{}
+          if ($env:RELEASE_VERSION) { $packageOptions.ReleaseVersion = $env:RELEASE_VERSION }
+          ./scripts/package-release.ps1 @packageOptions
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path dist/ToppingEnhanced-win-x64.zip).Path)
           try {
             $forbidden = @($zip.Entries | Where-Object FullName -Match '\.(sys|msi|cab|cat|inf|reg|tpwork|fig|dll|bak)$')
             if ($forbidden.Count) { throw "Forbidden release entries: $($forbidden.FullName -join ', ')" }
           } finally { $zip.Dispose() }
-      - name: Generate SHA-256 checksum
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Stage release assets and generate SHA-256 checksums
         shell: pwsh
         run: |
-          $zip = Get-Item -LiteralPath dist/ToppingEnhanced-win-x64.zip
-          $hash = (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $($zip.Name)" | Set-Content -LiteralPath dist/SHA256SUMS.txt -Encoding ascii
+          $packages = @(
+            'dist/ToppingEnhanced-win-x64.zip'
+            'plugins/streamdeck/dist/com.sekkamoyou.topping-enhanced.streamDeckPlugin'
+          )
+          $staging = New-Item -ItemType Directory -Path build/release -Force
+          Copy-Item -LiteralPath $packages -Destination $staging.FullName
+          $checksums = foreach ($package in $packages) {
+            $name = Split-Path -Leaf $package
+            $hash = (Get-FileHash -LiteralPath (Join-Path $staging.FullName $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $name"
+          }
+          $checksums | Set-Content -LiteralPath (Join-Path $staging.FullName 'SHA256SUMS.txt') -Encoding ascii
       - name: Upload release package
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.tag.outputs.version != ''
         uses: actions/upload-artifact@v6
         with:
           name: release
           path: |
-            dist/ToppingEnhanced-win-x64.zip
-            dist/SHA256SUMS.txt
+            build/release/ToppingEnhanced-win-x64.zip
+            build/release/com.sekkamoyou.topping-enhanced.streamDeckPlugin
+            build/release/SHA256SUMS.txt
           if-no-files-found: error
 
   release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && (needs.windows.outputs.release_branch == 'beta' || needs.windows.outputs.release_branch == 'main')
     needs: windows
     runs-on: windows-latest
     permissions:
@@ -87,9 +146,32 @@ jobs:
       - uses: actions/download-artifact@v7
         with:
           name: release
-          path: dist
+          path: build/release
       - name: Publish GitHub Release
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$env:GITHUB_REF_NAME" dist/ToppingEnhanced-win-x64.zip dist/SHA256SUMS.txt --verify-tag --generate-notes
+          RELEASE_BRANCH: ${{ needs.windows.outputs.release_branch }}
+          RELEASE_COMMIT: ${{ needs.windows.outputs.release_commit }}
+          RELEASE_TAG_OBJECT: ${{ needs.windows.outputs.release_tag_object }}
+        run: |
+          if ($env:RELEASE_BRANCH -ceq 'beta') {
+            $releaseFlags = @('--prerelease', '--latest=false')
+          } elseif ($env:RELEASE_BRANCH -ceq 'main') {
+            $releaseFlags = @('--latest')
+          } else {
+            throw 'Missing validated release branch.'
+          }
+
+          # Verify the remote refs again after the build.
+          $tag = $env:GITHUB_REF_NAME
+          $tagObject = gh api "repos/$env:GH_REPO/git/ref/tags/$tag" --jq '.object.sha'
+          if ($LASTEXITCODE -ne 0 -or $tagObject -cne $env:RELEASE_TAG_OBJECT) { throw 'Release tag changed after validation.' }
+          $branchTip = gh api "repos/$env:GH_REPO/git/ref/heads/$env:RELEASE_BRANCH" --jq '.object.sha'
+          if ($LASTEXITCODE -ne 0 -or $branchTip -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Release branch is unavailable.' }
+          $ancestry = gh api "repos/$env:GH_REPO/compare/$($env:RELEASE_COMMIT)...$branchTip" --jq '.status'
+          if ($LASTEXITCODE -ne 0 -or $ancestry -cnotin @('ahead', 'identical')) { throw 'Release commit is outside the current branch history.' }
+
+          gh release create $tag build/release/ToppingEnhanced-win-x64.zip build/release/com.sekkamoyou.topping-enhanced.streamDeckPlugin build/release/SHA256SUMS.txt --verify-tag --generate-notes @releaseFlags
+          if ($LASTEXITCODE -ne 0) { throw 'GitHub Release creation failed.' }
