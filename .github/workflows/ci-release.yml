@@ -39,6 +39,8 @@ jobs:
         id: tag
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $part = '(?:0|[1-9][0-9]*)'
           $tag = $env:GITHUB_REF_NAME
@@ -51,10 +53,21 @@ jobs:
           if ($env:GITHUB_SHA -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Invalid event commit.' }
           $eventCommit = git rev-parse --verify "$($env:GITHUB_SHA)^{commit}"
           if ($LASTEXITCODE -ne 0) { throw 'Unable to resolve the event commit.' }
-          $tagObject = git rev-parse --verify "refs/tags/$tag"
-          if ($LASTEXITCODE -ne 0 -or $tagObject -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Unable to resolve the release tag.' }
-          $tagCommit = git rev-parse --verify "refs/tags/$tag^{commit}"
-          if ($LASTEXITCODE -ne 0 -or $tagCommit -cne $eventCommit) { throw 'Release tag differs from the event commit.' }
+          # checkout can replace a local annotated tag with the event commit.
+          # Record the remote object for the final recheck and compare commits separately.
+          $repo = $env:GITHUB_REPOSITORY
+          $refJson = gh api "repos/$repo/git/ref/tags/$tag"
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to read the release tag.' }
+          $target = ($refJson | ConvertFrom-Json).object
+          $tagObject = $target.sha
+          if ($tagObject -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Invalid release tag object.' }
+          if ($target.type -ceq 'tag') {
+            $tagJson = gh api "repos/$repo/git/tags/$tagObject"
+            if ($LASTEXITCODE -ne 0) { throw 'Unable to resolve the annotated tag.' }
+            $target = ($tagJson | ConvertFrom-Json).object
+          }
+          $tagCommit = $target.sha
+          if ($target.type -cne 'commit' -or $tagCommit -cne $eventCommit) { throw 'Release tag differs from the event commit.' }
           $headCommit = git rev-parse --verify HEAD
           if ($LASTEXITCODE -ne 0 -or $headCommit -cne $tagCommit) { throw 'Checkout differs from the release tag.' }
           git merge-base --is-ancestor $tagCommit "refs/remotes/origin/$branch"
