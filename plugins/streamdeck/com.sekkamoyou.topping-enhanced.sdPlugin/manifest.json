@@ -1,0 +1,136 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
+  "Name": "TOPPING Enhanced Mixer",
+  "Description": "Control the TOPPING Enhanced Mixer from Stream Deck.",
+  "Author": "sekkamoyou",
+  "Version": "0.8.0.0",
+  "UUID": "com.sekkamoyou.topping-enhanced",
+  "CodePath": "bin/plugin.js",
+  "Icon": "imgs/plugin",
+  "Category": "TOPPING Enhanced Mixer",
+  "CategoryIcon": "imgs/category",
+  "SDKVersion": 3,
+  "Software": {
+    "MinimumVersion": "7.6"
+  },
+  "OS": [
+    {
+      "Platform": "windows",
+      "MinimumVersion": "10"
+    }
+  ],
+  "Nodejs": {
+    "Version": "24"
+  },
+  "Actions": [
+    {
+      "UUID": "com.sekkamoyou.topping-enhanced.volume",
+      "Name": "Volume",
+      "Icon": "imgs/volume",
+      "PropertyInspectorPath": "ui/index.html",
+      "Controllers": [
+        "Keypad",
+        "Encoder"
+      ],
+      "States": [
+        {
+          "Image": "imgs/volume-key",
+          "ShowTitle": false
+        }
+      ],
+      "Encoder": {
+        "layout": "$B1"
+      }
+    },
+    {
+      "UUID": "com.sekkamoyou.topping-enhanced.mute",
+      "Name": "Mute",
+      "Icon": "imgs/mute",
+      "PropertyInspectorPath": "ui/index.html",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/mute-key",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "UUID": "com.sekkamoyou.topping-enhanced.select",
+      "Name": "Select Target",
+      "Icon": "imgs/select",
+      "PropertyInspectorPath": "ui/index.html",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/select-key",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "UUID": "com.sekkamoyou.topping-enhanced.meter",
+      "Name": "Level Meter",
+      "Icon": "imgs/meter",
+      "PropertyInspectorPath": "ui/index.html",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/meter-key",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "UUID": "com.sekkamoyou.topping-enhanced.gate",
+      "Name": "Output Switch",
+      "Icon": "imgs/gate",
+      "PropertyInspectorPath": "ui/index.html",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/gate-key",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "UUID": "com.sekkamoyou.topping-enhanced.window",
+      "Name": "Mixer Window",
+      "Icon": "imgs/window",
+      "PropertyInspectorPath": "ui/index.html",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/window-key",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "UUID": "com.sekkamoyou.topping-enhanced.infobar",
+      "Name": "Mixer Infobar",
+      "Icon": "imgs/infobar",
+      "PropertyInspectorPath": "ui/index.html",
+      "Controllers": [
+        "Neo"
+      ],
+      "States": [
+        {
+          "Image": "imgs/infobar-key",
+          "ShowTitle": false
+        }
+      ]
+    }
+  ]
+}

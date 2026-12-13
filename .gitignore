@@ -28,3 +28,6 @@ Thumbs.db
 *.[bB][aA][kK]
 docs/design/
 docs/mockups/
+# Stream Deck plugin development files
+/plugins/streamdeck/node_modules/
+/plugins/streamdeck/**/*.streamDeckPlugin

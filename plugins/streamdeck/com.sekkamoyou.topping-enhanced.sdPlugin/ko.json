@@ -1,0 +1,39 @@
+{
+    "Name": "TOPPING Enhanced 믹서",
+    "Description": "Stream Deck에서 TOPPING Enhanced 믹서를 제어합니다.",
+    "com.sekkamoyou.topping-enhanced.volume": {
+        "Name": "볼륨",
+        "Tooltip": "믹서 레벨을 조절하거나 지정한 dB 값으로 설정합니다.",
+        "Encoder": {
+            "TriggerDescription": {
+                "Rotate": "볼륨 조절",
+                "Push": "음소거 전환",
+                "Touch": "지정 레벨로 복원"
+            }
+        }
+    },
+    "com.sekkamoyou.topping-enhanced.mute": {
+        "Name": "음소거",
+        "Tooltip": "대상의 음소거를 전환하거나 켜고 끕니다."
+    },
+    "com.sekkamoyou.topping-enhanced.select": {
+        "Name": "대상 선택",
+        "Tooltip": "이 Stream Deck의 공용 컨트롤이 제어할 대상을 선택합니다."
+    },
+    "com.sekkamoyou.topping-enhanced.meter": {
+        "Name": "레벨 미터",
+        "Tooltip": "신호 레벨을 읽을 수 있을 때 표시합니다."
+    },
+    "com.sekkamoyou.topping-enhanced.gate": {
+        "Name": "출력 스위치",
+        "Tooltip": "헤드폰, TRS 또는 AUX 출력을 켜거나 끕니다."
+    },
+    "com.sekkamoyou.topping-enhanced.window": {
+        "Name": "믹서 창",
+        "Tooltip": "TOPPING Enhanced 믹서 창을 표시하거나 숨깁니다."
+    },
+    "com.sekkamoyou.topping-enhanced.infobar": {
+        "Name": "믹서 인포바",
+        "Tooltip": "선택한 대상이나 지정한 믹서 대상을 Stream Deck Neo에 표시합니다."
+    }
+}

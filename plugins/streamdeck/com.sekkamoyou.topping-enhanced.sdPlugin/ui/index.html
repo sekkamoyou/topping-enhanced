@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src ws://127.0.0.1:*; base-uri 'none'; form-action 'none'">
+    <title>TOPPING Enhanced Mixer</title>
+    <link rel="stylesheet" href="inspector.css">
+    <script defer src="strings.js"></script>
+    <script defer src="inspector.js"></script>
+</head>
+<body>
+    <main>
+        <header class="heading">
+            <img id="action-icon" width="20" height="20" alt="" hidden>
+            <h1 id="action-title">TOPPING Enhanced Mixer</h1>
+        </header>
+        <div class="status" data-tone="waiting">
+            <span class="status-dot" aria-hidden="true"></span>
+            <p id="status" role="status">Waiting for Stream Deck…</p>
+        </div>
+        <form id="settings" hidden>
+            <fieldset disabled>
+                <div id="target-group" class="group" hidden>
+                    <label class="row">
+                        <span data-text="target"></span>
+                        <select name="target" aria-describedby="target-note"></select>
+                    </label>
+                    <p id="target-note" class="note" hidden></p>
+                </div>
+
+                <div id="behavior-group" class="group" hidden>
+                    <label id="mode-row" class="row" hidden>
+                        <span data-text="behavior"></span>
+                        <select name="mode"></select>
+                    </label>
+                    <label id="value-row" class="row" hidden>
+                        <span id="value-label"></span>
+                        <span class="number-field">
+                            <input name="value" type="number" step="1" required aria-describedby="number-error">
+                            <span aria-hidden="true">dB</span>
+                        </span>
+                    </label>
+                    <div id="encoder-rows" hidden>
+                        <label class="row">
+                            <span data-text="dialStep"></span>
+                            <span class="number-field">
+                                <input name="step" type="number" step="1" required aria-describedby="number-error">
+                                <span aria-hidden="true">dB</span>
+                            </span>
+                        </label>
+                        <label class="row">
+                            <span data-text="pressedStep"></span>
+                            <span class="number-field">
+                                <input name="pressedStep" type="number" step="1" required aria-describedby="number-error">
+                                <span aria-hidden="true">dB</span>
+                            </span>
+                        </label>
+                        <label class="row">
+                            <span data-text="resetDb"></span>
+                            <span class="number-field">
+                                <input name="resetDb" type="number" step="1" required aria-describedby="number-error">
+                                <span aria-hidden="true">dB</span>
+                            </span>
+                        </label>
+                        <p class="note" data-text="dialHelp"></p>
+                    </div>
+                    <label id="repeat-row" class="check" hidden>
+                        <input name="repeat" type="checkbox">
+                        <span data-text="repeat"></span>
+                    </label>
+                    <p id="number-error" class="error" role="status" hidden></p>
+                </div>
+
+                <div id="display-group" class="group checks" hidden>
+                    <h2 data-text="display"></h2>
+                    <div id="key-display" hidden>
+                        <label class="row">
+                            <span data-text="displayMode"></span>
+                            <select name="displayMode"></select>
+                        </label>
+                        <p id="auto-layout-note" class="note" data-text="autoLayoutHelp" hidden></p>
+                    </div>
+                    <div id="select-appearance" hidden>
+                        <label class="row">
+                            <span data-text="keyIcon"></span>
+                            <select name="icon"></select>
+                        </label>
+                        <label class="row">
+                            <span data-text="keyLabel"></span>
+                            <input name="alias" type="text" maxlength="24" autocomplete="off" spellcheck="false"
+                                   aria-describedby="alias-note">
+                        </label>
+                        <p id="alias-note" class="note" data-text="aliasHelp"></p>
+                    </div>
+                    <label id="show-name-row" class="check" hidden>
+                        <input name="showName" type="checkbox">
+                        <span data-text="showName"></span>
+                    </label>
+                    <label id="show-db-row" class="check" hidden>
+                        <input name="showDb" type="checkbox">
+                        <span data-text="showDb"></span>
+                    </label>
+                    <label id="meter-row" class="check" hidden>
+                        <input name="meter" type="checkbox">
+                        <span data-text="meter"></span>
+                    </label>
+                </div>
+            </fieldset>
+        </form>
+        <p id="offline-help" class="note" data-text="offlineHelp" hidden></p>
+    </main>
+</body>
+</html>
