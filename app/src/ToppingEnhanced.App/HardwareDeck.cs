@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
@@ -25,7 +26,7 @@ namespace ToppingEnhanced.App;
 
 internal enum HardwareTab { Inputs, Outputs, Mixer, HardwareLoopback, VirtualLoopback }
 
-internal sealed class HardwareWorkspaceView : IAsyncDisposable
+internal sealed partial class HardwareWorkspaceView : IAsyncDisposable
 {
     private const double TrayMaxWidth = 1680;
     private const double TrayInset = 24;
@@ -1631,13 +1632,35 @@ internal sealed class HardwareWorkspaceView : IAsyncDisposable
         }
         var current = backend;
         if (current is null || closing || !CanEdit(latest)) return;
+        await CommitHardwareAsync(current, edit);
+    }
+
+    private async Task<string?> CommitHardwareAsync(IHardwareControlBackend current, HardwareEdit edit,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         editingHardware = true;
-        try { await Task.Run(async () => await current.EditAsync(edit)); }
-        catch (Exception error) when (Expected(error)) { if (backend == current) Report("HardwareEditFailed", error); }
+        string? failure = null;
+        try { await DispatchHardwareEditAsync(current, edit, cancellationToken); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception error) when (Expected(error))
+        {
+            failure = error is TusbAudioException { IsDisconnected: true } ? "offline" : "failed";
+            if (backend == current) Report("HardwareEditFailed", error);
+        }
         finally { editingHardware = false; Render(); }
         if (edit.Field is HardwareField.Level or HardwareField.Solo or HardwareField.Mute)
             routingChanged();
+        return backend == current && !closing ? failure : "unavailable";
     }
+
+    internal static Task DispatchHardwareEditAsync(IHardwareControlBackend current, HardwareEdit edit,
+        CancellationToken cancellationToken) => Task.Run(async () =>
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        // The backend owns serialization and disarming on an interrupted packet series.
+        await current.EditAsync(edit, cancellationToken).ConfigureAwait(false);
+    }, cancellationToken);
 
     private async Task TickAsync()
     {

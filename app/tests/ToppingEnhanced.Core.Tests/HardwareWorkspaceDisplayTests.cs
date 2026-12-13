@@ -77,6 +77,7 @@ public sealed class HardwareWorkspaceDisplayTests
             var driver = new MockHardwareDriver().Read() with { SampleRate = 48000, BufferSize = 256 };
             var snapshot = new HardwareSnapshot("fixture", true, false, driver, seed, seed.Values, new Dictionary<ushort, int>());
             TopBarWpfTests.VerifyCaption();
+            StreamDeckWpfTests.Verify();
             VirtualPoolAndReconnectTests.VerifyPreviewSelectionAndReconnect(snapshot);
             VerifyInactiveChannelMenuUsesInlineRename();
             VerifyPairedInlineRename();

@@ -233,6 +233,10 @@
     <system:String x:Key="WorkspaceRead">Loaded TOPPING workspace · {0}</system:String>
     <system:String x:Key="StreamMixTitle">Stream Mix</system:String>
     <system:String x:Key="StreamMixSetting">Stream Mix</system:String>
+    <system:String x:Key="StreamDeckSetting">Stream Deck Integration</system:String>
+    <system:String x:Key="StreamDeckHelp">Allow a Stream Deck plug-in running as your Windows user to control the mixer.</system:String>
+    <system:String x:Key="StreamDeckUnavailable">Could not open the Stream Deck connection. See the app log for details.</system:String>
+    <system:String x:Key="StreamDeckDisableSaveFailed">Stream Deck integration is off for this session. The app could not save this change. The previous setting may turn it on the next time you start the app.</system:String>
     <system:String x:Key="StreamMixCaptureHint">In OBS, add an Audio Input Capture source and select Stream Mix.</system:String>
     <system:String x:Key="StreamMixMaster">Stream Mix master</system:String>
     <system:String x:Key="StreamMixSends">Stream Mix sends by active channel</system:String>
