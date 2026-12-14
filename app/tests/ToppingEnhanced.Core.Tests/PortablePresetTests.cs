@@ -13,6 +13,26 @@ public sealed class PortablePresetTests : IDisposable
     private readonly string directory = Directory.CreateTempSubdirectory("ToppingEnhancedTests-").FullName;
     private string PresetFile => Path.Combine(directory, "portable.json");
 
+    [Fact]
+    public void RepeatedConfigSavePreservesIdenticalFilesButRepairsDeletionOrReplacement()
+    {
+        var store = new ChannelConfigStore(directory);
+        string path = Path.Combine(directory, "channel-config.json");
+        var config = ChannelConfiguration.Default(12) with { Language = "en" };
+        store.Save(config);
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-1));
+        var stamp = File.GetLastWriteTimeUtc(path);
+        store.Save(config with { });
+        Assert.Equal(stamp, File.GetLastWriteTimeUtc(path));
+        new ChannelConfigStore(directory).Save(config with { Language = "ko" });
+        store.Save(config);
+        Assert.Equal("en", store.Load().Language);
+        File.Delete(path);
+        store.Save(config);
+        Assert.Equal("en", store.Load().Language);
+        Assert.Throws<InvalidDataException>(() => store.Save(config with { Language = "invalid" }));
+    }
+
     [Theory]
     [InlineData(6)]
     [InlineData(8)]

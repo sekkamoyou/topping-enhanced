@@ -46,13 +46,19 @@ public sealed class PresetStore
         return result;
     }
 
-    internal static void Write<T>(string destination, T value, JsonSerializerOptions? options = null)
+    internal static void Write<T>(string destination, T value, JsonSerializerOptions? options = null) =>
+        WriteBytes(destination, JsonSerializer.SerializeToUtf8Bytes(value, options ?? Json));
+
+    internal static byte[] SerializeConfig(ChannelConfiguration configuration) =>
+        JsonSerializer.SerializeToUtf8Bytes(configuration, Json);
+
+    internal static void WriteBytes(string destination, byte[] bytes)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
         string temp = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllText(temp, JsonSerializer.Serialize(value, options ?? Json));
+            File.WriteAllBytes(temp, bytes);
             File.Move(temp, destination, true);
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
