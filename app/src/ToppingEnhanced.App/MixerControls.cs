@@ -346,7 +346,7 @@ internal sealed class LedMeter : FrameworkElement
     private const double CornerRadius = 1.5;
     private const double StereoGap = 8;
     private readonly bool stereo;
-    private StereoLevel level = StereoLevel.Quiet;
+    private (int First, int Second) rows;
 
     public LedMeter(bool stereo = false, double segmentHeight = 4)
     {
@@ -359,26 +359,30 @@ internal sealed class LedMeter : FrameworkElement
         IsHitTestVisible = false;
     }
 
-    public void Push(StereoLevel next)
+    public void Push(StereoLevel next) => Push(next.Left, next.Right);
+
+    public void Push(double left, double right)
     {
-        if (level == next) return;
-        level = next;
+        var next = LitRows(left, right, stereo);
+        if (rows == next) return;
+        rows = next;
         InvalidateVisual();
+    }
+
+    internal static (int First, int Second) LitRows(double left, double right, bool stereo)
+    {
+        static int Lit(double db) => (int)Math.Ceiling(Math.Clamp((db + 56) / 56, 0, 1) * Segments);
+        return stereo ? (Lit(left), Lit(right)) : (Lit(Math.Max(left, right)), 0);
     }
 
     protected override void OnRender(DrawingContext dc)
     {
         if (ActualWidth < Segments * 3) return;
-        if (stereo)
-        {
-            DrawRow(level.Left, 0);
-            DrawRow(level.Right, segmentHeight + StereoGap);
-        }
-        else DrawRow(Math.Max(level.Left, level.Right), 0);
+        DrawRow(rows.First, 0);
+        if (stereo) DrawRow(rows.Second, segmentHeight + StereoGap);
 
-        void DrawRow(double db, double y)
+        void DrawRow(int active, double y)
         {
-            int active = (int)Math.Ceiling(Math.Clamp((db + 56) / 56, 0, 1) * Segments);
             double width = (ActualWidth - (Segments - 1) * 3) / Segments;
             for (int i = 0; i < Segments; i++)
             {

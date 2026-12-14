@@ -120,6 +120,7 @@ public partial class MainWindow : Window
     private bool exchanged;
     private PlaybackState state = PlaybackState.Starter();
     private PlaybackState applied = PlaybackState.Starter();
+    private ExchangePlan? exchangePlan;
     private bool rendering = true;
     private bool online;
     private bool closing;
@@ -1175,6 +1176,27 @@ public partial class MainWindow : Window
         }
     }
 
+    // UI edits replace these records. Reuse only the pure routing calculation, never a device
+    // read or a write result. Endpoint confirmation can change without a playback edit.
+    internal sealed record ExchangePlan(PlaybackState Model, PlaybackState Baseline, ChannelConfiguration Config,
+        int Pairs, bool Available, bool EndpointReady, int[] DesiredSlots, int[] VisibleSlots, PlaybackState Requested, bool Changed)
+    {
+        internal static ExchangePlan Prepare(ExchangePlan? previous, PlaybackState model, PlaybackState baseline,
+            ChannelConfiguration config, int pairs, bool available, bool endpointReady)
+        {
+            if (previous is not null && ReferenceEquals(previous.Model, model) &&
+                ReferenceEquals(previous.Baseline, baseline) && ReferenceEquals(previous.Config, config) &&
+                previous.Pairs == pairs && previous.Available == available && previous.EndpointReady == endpointReady)
+                return previous;
+
+            var desired = config.VisibleSlots(VirtualChannels.MaxVirtualPairs);
+            var visible = config.VisibleSlots(Math.Min(pairs, model.Channels.Length));
+            var requested = ProjectForDevice(model, pairs, visible, available, endpointReady);
+            return new(model, baseline, config, pairs, available, endpointReady, desired, visible, requested,
+                HasDspChanges(baseline, requested));
+        }
+    }
+
     private async Task ExchangeAsync(CancellationToken deckCancellation = default)
     {
         if (closing || changingPairs || exchange is not null) return;
@@ -1186,13 +1208,15 @@ public partial class MainWindow : Window
         bool reset = resetDeviceSession;
         resetDeviceSession = false;
         var model = state;
-        var desiredSlots = config.VisibleSlots(VirtualChannels.MaxVirtualPairs);
-        var visibleSlots = VisibleSlots();
-        var requested = ForDevice(model, visibleSlots);
         var baseline = applied;
+        var plan = exchangePlan = ExchangePlan.Prepare(exchangePlan, model, baseline, config, provisionedPairs,
+            streamMixAvailable, !UsesWindowsStreamEndpoint || streamEndpoint.Ready);
+        var desiredSlots = plan.DesiredSlots;
+        var visibleSlots = plan.VisibleSlots;
+        var requested = plan.Requested;
         bool layout = applyLayout;
         bool preset = applyPreset;
-        bool apply = CanEditDsp && (preset || layout || HasDspChanges(baseline, requested));
+        bool apply = CanEditDsp && (preset || layout || plan.Changed);
         bool activityChanged = CanEditDsp && !appliedSlots.SequenceEqual(visibleSlots);
         bool sync = reread;
         bool activate = enableMeters;
@@ -1233,8 +1257,9 @@ public partial class MainWindow : Window
             if (!online) streamPool = StreamPoolProvisioning.Unknown;
             else if (frame.StreamPool is { } observedPool) streamPool = observedPool;
             if (wasOnline && !online && !availabilityChanged) _ = endpointVisibility.StopAsync();
+            bool connectionChanged = !wasOnline || !online || driverVersion != frame.Version || meterEnabled != frame.Metering;
             meterEnabled = frame.Metering;
-            SetConnection(frame.Version);
+            if (connectionChanged) SetConnection(frame.Version);
             if (online && !wasOnline) CompleteConnection();
             if (frame.Error is { } error)
             {
@@ -1337,7 +1362,8 @@ public partial class MainWindow : Window
             }
             // Publish visibility only after the DSP exchange has applied the corresponding routes.
             bool reconcileAll = !wasOnline || provisionedPairs != previousPairs || availabilityChanged || preset && frame.Applied;
-            bool ordinarySync = reconcileAll || !appliedSlots.SequenceEqual(previousSlots) || LoopbackSelectionChanged(baseline, applied);
+            bool ordinarySync = reconcileAll || !appliedSlots.SequenceEqual(previousSlots) ||
+                (!ReferenceEquals(baseline, applied) && LoopbackSelectionChanged(baseline, applied));
             bool syncStream = UsesWindowsStreamEndpoint && streamMixAvailable && model.StreamMix.Enabled == state.StreamMix.Enabled &&
                 (reconcileAll || streamEndpoint.IsDue(Environment.TickCount64) || (ordinarySync && streamEndpoint.Pending));
             if (!exiting && online && backend?.InstanceId is { } instance && (ordinarySync || syncStream))
