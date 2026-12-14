@@ -229,11 +229,27 @@ public partial class MainWindow : Window
         tray.MouseClick += (_, args) => { if (args.Button == Forms.MouseButtons.Left) RestoreWindow(); };
         tray.MouseDoubleClick += (_, args) => { if (args.Button == Forms.MouseButtons.Left) RestoreWindow(); };
         Closing += WindowClosing;
-        timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(34) };
+        timer = new DispatcherTimer(DispatcherPriority.Background);
         timer.Tick += (_, _) => _ = ExchangeAsync();
+        IsVisibleChanged += (_, _) => UpdatePolling();
+        StateChanged += (_, _) => UpdatePolling();
+        if (streamDeckAllowed && config.StreamDeckEnabled) StartStreamDeck(StreamDeckProtocol.PipeName);
+        UpdatePolling();
         timer.Start();
         hardware.Start();
-        if (streamDeckAllowed && config.StreamDeckEnabled) StartStreamDeck(StreamDeckProtocol.PipeName);
+    }
+
+    private bool MixerVisible => IsVisible && WindowState != WindowState.Minimized;
+
+    internal static (int DspMs, int HardwareMs, bool Sample) Polling(bool visible, bool deck) =>
+        (visible || deck ? 34 : 250, visible || deck ? 65 : 250, visible || deck);
+
+    private void UpdatePolling()
+    {
+        if (timer is null || closing || exiting) return;
+        var poll = Polling(MixerVisible, streamDeck is not null);
+        timer.Interval = TimeSpan.FromMilliseconds(poll.DspMs);
+        hardware.SetPolling(poll.HardwareMs, MixerVisible);
     }
 
     private void BuildMixerView()
@@ -1221,6 +1237,7 @@ public partial class MainWindow : Window
         bool sync = reread;
         bool activate = enableMeters;
         bool readMap = map is not null;
+        bool sampleMeters = preview || Polling(MixerVisible, streamDeck is not null).Sample;
         reread = false;
         enableMeters = false;
         applyLayout = false;
@@ -1229,7 +1246,7 @@ public partial class MainWindow : Window
         {
             if (deckCancellation.IsCancellationRequested) return new Frame(null, null, false, false, null, null, DeckSkipped: true);
             return RunExchange(baseline, model, requested, desiredSlots, apply, layout, preset,
-                sync && !apply && !activityChanged, activate, readMap, checkDevice, reset, activityChanged);
+                sync && !apply && !activityChanged, activate, readMap, checkDevice, reset, activityChanged, sampleMeters);
         });
         exchange = current;
         try
@@ -1354,7 +1371,8 @@ public partial class MainWindow : Window
             if (availabilityChanged || isolationChanged && frame.Read is null) Render();
             if (frame.Metering && notice?.Key is "MeterOffNotice" or "DspMeterUnavailable") Notify("");
             deckMeterSampleAt = frame.MeterSampleAt;
-            PushMeters(frame.Meters);
+            if (preview || MixerVisible) PushMeters(frame.Meters);
+            else lastMeters = frame.Meters; // Stream Deck still consumes samples with the mixer hidden.
             if (frame.Map is { } weights)
             {
                 lastMap = weights;
@@ -1453,7 +1471,7 @@ public partial class MainWindow : Window
     };
 
     private Frame RunExchange(PlaybackState baseline, PlaybackState model, PlaybackState requested, int[] desiredSlots,
-        bool apply, bool layout, bool preset, bool sync, bool activate, bool readMap, bool checkDevice, bool reset, bool activityChanged)
+        bool apply, bool layout, bool preset, bool sync, bool activate, bool readMap, bool checkDevice, bool reset, bool activityChanged, bool sampleMeters)
     {
         try
         {
@@ -1488,7 +1506,7 @@ public partial class MainWindow : Window
                 router.MuteInactivePairs(desiredSlots);
             long now = Environment.TickCount64;
             var (meteringActive, meteringError) = metering.Refresh(router, now, newConnection, activate);
-            var meters = meteringActive ? router.ReadMeters() : null;
+            var meters = meteringActive && sampleMeters ? router.ReadMeters() : null;
             long? meterSampleAt = meters is null ? null : Environment.TickCount64;
             bool[]? isolation = null;
             if (newConnection || sync || didApply || now >= nextIsolationRead)

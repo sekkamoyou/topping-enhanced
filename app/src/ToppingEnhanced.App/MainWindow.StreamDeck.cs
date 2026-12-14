@@ -83,6 +83,7 @@ public partial class MainWindow
                 (command, token) => Dispatcher.InvokeAsync(() => ApplyStreamDeckAsync(command, token),
                     DispatcherPriority.Background, token).Task.Unwrap(),
                 error => Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => StreamDeckFailed(name, generation, error))));
+            UpdatePolling();
             return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -104,6 +105,7 @@ public partial class MainWindow
         streamDeckGeneration++;
         streamDeck?.Dispose();
         streamDeck = null;
+        UpdatePolling();
     }
 
     private bool IsDeckPreviewPipe(string name) =>

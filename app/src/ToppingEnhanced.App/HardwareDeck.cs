@@ -66,6 +66,7 @@ internal sealed partial class HardwareWorkspaceView : IAsyncDisposable
     private readonly List<Action<HardwareSnapshot?>> renderers = [];
     private readonly List<Action> meterRenderers = [];
     private bool controlsPending;
+    private bool showMeters = true;
     private readonly List<Action> assignmentRenderers = [];
     private readonly ToggleButton[] tabs = new ToggleButton[TabKeys.Length];
     private readonly FrameworkElement[] contents = new FrameworkElement[TabKeys.Length];
@@ -260,6 +261,14 @@ internal sealed partial class HardwareWorkspaceView : IAsyncDisposable
     }
 
     public void Start() { if (!preview) timer.Start(); }
+
+    public void SetPolling(int milliseconds, bool visible)
+    {
+        timer.Interval = TimeSpan.FromMilliseconds(milliseconds);
+        if (showMeters == visible) return;
+        showMeters = visible;
+        if (visible) foreach (var update in meterRenderers) update();
+    }
 
     public void Expand(bool value)
     {
@@ -1112,6 +1121,7 @@ internal sealed partial class HardwareWorkspaceView : IAsyncDisposable
 
     public void PushLoopbackMeters(StereoLevel[]? levels)
     {
+        if (!preview && (!expanded || selectedTab != HardwareTab.VirtualLoopback)) return;
         foreach (var (slot, meter) in loopbackMeters)
             meter.Push(levels is not null && slot < levels.Length ? levels[slot] : StereoLevel.Quiet);
     }
@@ -1580,7 +1590,12 @@ internal sealed partial class HardwareWorkspaceView : IAsyncDisposable
 
     private void BindMeter(LedMeter meter, ushort? left, ushort? right)
     {
-        meterRenderers.Add(() => meter.Push(Level(left), Level(right)));
+        void Update()
+        {
+            if (preview || showMeters && meter.IsVisible) meter.Push(Level(left), Level(right));
+        }
+        meterRenderers.Add(Update);
+        meter.IsVisibleChanged += (_, _) => { if (meter.IsVisible) Update(); };
         double Level(ushort? key) => key is ushort address ? latest?.Meters.GetValueOrDefault(address, -120) ?? -120 : -120;
     }
 
@@ -1740,8 +1755,9 @@ internal sealed partial class HardwareWorkspaceView : IAsyncDisposable
         if (sample is { Connected: true } && !controlsPending && !editingHardware &&
             hadWorkspaceError == workspaceError && SameControls(latest, sample))
         {
+            if (ReferenceEquals(latest, sample)) return;
             latest = sample;
-            foreach (var update in meterRenderers) update();
+            if (showMeters) foreach (var update in meterRenderers) update();
             return;
         }
         Render();

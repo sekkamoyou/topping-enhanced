@@ -8,6 +8,14 @@ namespace ToppingEnhanced.Core.Tests;
 
 public sealed class MeterFrameTests
 {
+    [Theory]
+    [InlineData(true, false, 34, 65, true)]
+    [InlineData(true, true, 34, 65, true)]
+    [InlineData(false, true, 34, 65, true)]
+    [InlineData(false, false, 250, 250, false)]
+    public void OnlyBackgroundMixersWithoutDeckSkipMeterReads(bool visible, bool deck, int dsp, int hardware, bool sample) =>
+        Assert.Equal((dsp, hardware, sample), MainWindow.Polling(visible, deck));
+
     [Fact]
     public void LedRowsMatchTheDisplayedPeakAndKeepStereoSidesIndependent()
     {
