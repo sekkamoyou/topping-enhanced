@@ -22,8 +22,9 @@ public sealed class PlaybackRouting
         Address(ChannelGroup.Virtual, VirtualChannels.StreamMixFirstOutput),
         Address(ChannelGroup.Virtual, VirtualChannels.StreamMixFirstOutput + 1)
     ];
-    private readonly MeterAddress[] ordinaryMeters;
-    private MeterAddress[]? metersWithStreamMix;
+    private readonly Lock meterGate = new();
+    private readonly Func<double[]> ordinaryMeters;
+    private Func<double[]>? metersWithStreamMix;
     public int PairCount { get; }
     public bool StreamMixAvailable { get; }
 
@@ -43,11 +44,15 @@ public sealed class PlaybackRouting
             ? Addresses(backend.Counts.DevIn, backend.Counts.AppIn, PairCount * 2)
                 .SelectMany(input => StreamMixOutputs.Select(output => new MatrixRoute(input, output))).ToArray()
             : [];
-        ordinaryMeters = Enumerable.Range(0, PairCount * 2).Select(i => new MeterAddress(false, Address(ChannelGroup.Virtual, i)))
+        var selectors = Enumerable.Range(0, PairCount * 2).Select(i => new MeterAddress(false, Address(ChannelGroup.Virtual, i)))
             .Concat(BusOutputs.Select(output => new MeterAddress(true, output)))
             .Concat(Enumerable.Range(0, PairCount * 2).Select(i => new MeterAddress(true, Address(ChannelGroup.Virtual, i)))).ToArray();
+        ordinaryMeters = Prepare(selectors);
         if (StreamMixAvailable)
-            metersWithStreamMix = [.. ordinaryMeters, .. StreamMixOutputs.Select(output => new MeterAddress(true, output))];
+            metersWithStreamMix = Prepare([.. selectors, .. StreamMixOutputs.Select(output => new MeterAddress(true, output))]);
+
+        Func<double[]> Prepare(MeterAddress[] addresses) => backend is LiveTusbMixerBackend live
+            ? live.PrepareMeters(addresses) : () => ReadMeterValues(addresses);
     }
 
     public PlaybackState Read(PlaybackState fallback)
@@ -238,19 +243,28 @@ public sealed class PlaybackRouting
 
     public PlaybackMeters ReadMeters()
     {
+        lock (meterGate) return ReadFrame();
+    }
+
+    private PlaybackMeters ReadFrame()
+    {
         var extended = metersWithStreamMix;
         double[] values;
-        try { values = ReadMeterValues(extended ?? ordinaryMeters); }
+        try { values = (extended ?? ordinaryMeters)(); }
         catch (Exception error) when (extended is not null &&
             error is InvalidDataException or IOException and not TusbAudioException { IsDisconnected: true })
         {
             // Only pin the fallback for this connection after the ordinary request succeeds.
-            values = ReadMeterValues(ordinaryMeters);
+            values = ordinaryMeters();
             metersWithStreamMix = null;
             extended = null;
         }
-        StereoLevel[] Pairs(int start, int count) => Enumerable.Range(0, count)
-            .Select(i => new StereoLevel(values[start + i * 2], values[start + i * 2 + 1])).ToArray();
+        StereoLevel[] Pairs(int start, int count)
+        {
+            var pairs = new StereoLevel[count];
+            for (int i = 0; i < count; i++, start += 2) pairs[i] = new(values[start], values[start + 1]);
+            return pairs;
+        }
         return new(Pairs(0, PairCount), Pairs(PairCount * 2, PlaybackState.BusCount),
             Pairs(PairCount * 2 + BusOutputs.Length, PairCount))
         {

@@ -43,6 +43,24 @@ public sealed class ProtocolTests
         Assert.Equal([-120, -18.37], DspMixerProtocol.ReadMeters(packet, 2));
     }
 
+    [Fact]
+    public void ReusableMeterQueryRestoresSelectorsAfterEachResponseAndFailure()
+    {
+        MeterAddress[] selectors = [new(true, new(ChannelGroup.Device, 1))];
+        var expected = DspMixerProtocol.Meters(selectors);
+        int calls = 0;
+        var read = DspMixerProtocol.PrepareMeters(selectors, packet =>
+        {
+            Assert.Equal(expected, packet);
+            calls++;
+            if (calls == 2) Array.Clear(packet);
+            else BinaryPrimitives.WriteInt16LittleEndian(packet.AsSpan(14), (short)(-100 * calls));
+        });
+        Assert.Equal(-1, read()[0]);
+        Assert.Throws<InvalidDataException>(() => read());
+        Assert.Equal(-3, read()[0]);
+    }
+
     [Theory]
     [InlineData(-72)]
     [InlineData(-18)]

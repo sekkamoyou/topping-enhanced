@@ -188,7 +188,7 @@ public sealed class TusbAudioApi : IDisposable
             fixed (byte* buffer = packet)
             {
                 uint status = method(session.Handle, (nint)buffer, (uint)packet.Length);
-                CheckDevice(status, $"{name} (DSP property {property})");
+                if (status != 0) CheckDevice(status, $"{name} (DSP property {property})");
             }
         }
     }
