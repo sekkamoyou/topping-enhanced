@@ -1757,6 +1757,7 @@ internal sealed partial class HardwareWorkspaceView : IAsyncDisposable
 
         static bool SameValues(IReadOnlyDictionary<ushort, int> a, IReadOnlyDictionary<ushort, int> b)
         {
+            if (ReferenceEquals(a, b)) return true;
             if (a.Count != b.Count) return false;
             foreach (var (key, value) in a)
                 if (!b.TryGetValue(key, out int other) || other != value) return false;

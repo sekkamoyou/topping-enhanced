@@ -17,6 +17,8 @@ public sealed class ToppingE2x2OtgHardwareBackend : IHardwareControlBackend
     private static readonly HardwareWorkspace EmptyWorkspace = new("", [], [], [], new Dictionary<ushort, int>());
     private readonly Dictionary<ushort, int> observed = new();
     private readonly Dictionary<ushort, (int Level, long ReceivedAt)> meters = new();
+    private HardwareSnapshot? published;
+    private HardwareWorkspace? publishedSource;
     private HardwareDriverState driverState;
     private HardwareWorkspace? workspace;
     private HardwareWorkspace? vendorWorkspace;
@@ -48,16 +50,45 @@ public sealed class ToppingE2x2OtgHardwareBackend : IHardwareControlBackend
     {
         lock (gate)
         {
-            var values = workspace is null ? new Dictionary<ushort, int>(scalarFallback.Values) : new(workspace.Values);
-            foreach (var entry in observed) values[entry.Key] = entry.Value;
+            var source = workspace ?? scalarFallback;
             long now = clock.GetTimestamp();
-            var recentMeters = meters.Where(entry => clock.GetElapsedTime(entry.Value.ReceivedAt, now) <= MeterLifetime)
-                .ToDictionary(entry => entry.Key, entry => entry.Value.Level);
-            return new(hid.DevicePath, connected, armed, driverState, workspace, values, recentMeters)
+            if (published is null || !ReferenceEquals(source, publishedSource) ||
+                !ReferenceEquals(workspace, published.Workspace) || !ReferenceEquals(driverState, published.Driver) ||
+                connected != published.Connected || armed != published.Armed || hid.DevicePath != published.DevicePath)
             {
-                Observed = new Dictionary<ushort, int>(observed)
-            };
+                var values = new Dictionary<ushort, int>(source.Values);
+                foreach (var entry in observed) values[entry.Key] = entry.Value;
+                published = new(hid.DevicePath, connected, armed, driverState, workspace, values.AsReadOnly(), MeterLevels(now))
+                {
+                    Observed = new Dictionary<ushort, int>(observed).AsReadOnly()
+                };
+                publishedSource = source;
+            }
+            else if (!MetersMatch(published.Meters, now))
+                published = published with { Meters = MeterLevels(now) };
+            return published;
         }
+    }
+
+    // Equal levels may have newer timestamps. Check expiry even without a new HID report.
+    private bool MetersMatch(IReadOnlyDictionary<ushort, int> levels, long now)
+    {
+        int count = 0;
+        foreach (var (key, sample) in meters)
+        {
+            if (clock.GetElapsedTime(sample.ReceivedAt, now) > MeterLifetime) continue;
+            if (!levels.TryGetValue(key, out int level) || sample.Level != level) return false;
+            count++;
+        }
+        return count == levels.Count;
+    }
+
+    private IReadOnlyDictionary<ushort, int> MeterLevels(long now)
+    {
+        var levels = new Dictionary<ushort, int>(meters.Count);
+        foreach (var (key, sample) in meters)
+            if (clock.GetElapsedTime(sample.ReceivedAt, now) <= MeterLifetime) levels.Add(key, sample.Level);
+        return levels.AsReadOnly();
     }
 
     public void Arm(bool enabled)
@@ -402,8 +433,12 @@ public sealed class ToppingE2x2OtgHardwareBackend : IHardwareControlBackend
                 lock (gate)
                 {
                     if (IsMeter(message.Selector)) meters[message.Selector] = (MeterDb(message.Value), clock.GetTimestamp());
-                    else if (IsStateFeedback(message))
+                    else if (IsStateFeedback(message) &&
+                        (!observed.TryGetValue(message.Selector, out int old) || old != message.Value))
+                    {
                         observed[message.Selector] = message.Value;
+                        published = null;
+                    }
                 }
             }
         }
