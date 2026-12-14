@@ -296,12 +296,30 @@ public sealed class StreamMixTests
         public Task<EndpointRenameResult> ElevateAsync(EndpointRenameCommand command) => throw new InvalidOperationException();
     }
 
+    [Fact]
+    public void SparseLaneMovesReadOneBatchAndMapsStillReflectExternalChanges()
+    {
+        using var driver = new ObservedBackend(new MockMixerBackend());
+        var routing = new PlaybackRouting(driver);
+        var before = PlaybackState.Starter();
+        MatrixRoute Lane(int input, int output) => new(Virtual(input), new(ChannelGroup.Device, (byte)output));
+        driver.WriteRoutes([Lane(0, 0), Lane(1, 1), Lane(6, 0), Lane(7, 1)], [1, 2, 3, 4]);
+        var after = before.Move(0, 1).Move(3, 2);
+        routing.ApplyChanges(before, after);
+        Assert.Equal(new[] { 4 }, driver.RouteReads);
+        Assert.Equal(new uint[] { 1, 2, 3, 4 }, driver.ReadRoutes([Lane(0, 2), Lane(1, 3), Lane(6, 4), Lane(7, 5)]));
+        Assert.Contains(routing.ReadMap(), w => w.Route == Lane(0, 2) && w.Gain == 1);
+        driver.WriteRoutes([Lane(0, 2)], [0]);
+        Assert.DoesNotContain(routing.ReadMap(), w => w.Route == Lane(0, 2));
+    }
+
     private sealed class ObservedBackend(MockMixerBackend inner) : IMixerBackend
     {
         public string InstanceId => inner.InstanceId;
         public string DriverVersion => inner.DriverVersion;
         public ulong ProtocolVersion => inner.ProtocolVersion;
         public MixerCounts Counts => inner.Counts;
+        public List<int> RouteReads { get; } = [];
         public List<MatrixRoute> RouteWrites { get; } = [];
         public List<ChannelAddress> MasterWrites { get; } = [];
         public List<int> MeterRequests { get; } = [];
@@ -311,6 +329,7 @@ public sealed class StreamMixTests
         {
             Check(routes.Select(route => route.Input), output: false);
             Check(routes.Select(route => route.Output), output: true);
+            RouteReads.Add(routes.Count);
             return inner.ReadRoutes(routes);
         }
 

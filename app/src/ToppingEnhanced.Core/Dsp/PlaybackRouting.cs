@@ -15,6 +15,8 @@ public sealed class PlaybackRouting
     private readonly MatrixRoute[][] physicalRoutes;
     private readonly MatrixRoute[][] directRoutes;
     private readonly MatrixRoute[] streamMixRoutes;
+    private readonly MatrixRoute[]?[] isolationRoutes = new MatrixRoute[PlaybackState.BusCount][];
+    private MatrixRoute[]? mapRoutes;
     private static readonly ChannelAddress[] BusOutputs = Enumerable.Range(0, PlaybackState.BusCount * 2)
         .Select(i => Address(ChannelGroup.Device, i)).ToArray();
     private static readonly ChannelAddress[] StreamMixOutputs =
@@ -108,9 +110,9 @@ public sealed class PlaybackRouting
         for (int bus = 0; bus < isolated.Length; bus++)
         {
             if (!state.IsDaw(bus)) continue;
-            var routes = VirtualRoutesInto(bus).Concat(Passthrough(bus)).ToArray();
+            var routes = isolationRoutes[bus] ??= VirtualRoutesInto(bus).Concat(Passthrough(bus)).ToArray();
             var weights = backend.ReadRoutes(routes);
-            isolated[bus] = weights[..^2].All(gain => gain == 0) && weights[^2] == DspMixerProtocol.Unity &&
+            isolated[bus] = !weights.AsSpan(0, weights.Length - 2).ContainsAnyExcept(0u) && weights[^2] == DspMixerProtocol.Unity &&
                 weights[^1] == DspMixerProtocol.Unity;
         }
         return isolated;
@@ -124,6 +126,28 @@ public sealed class PlaybackRouting
             throw new InvalidDataException("The mixer topology changed before applying the channel layout.");
         var locked = Enumerable.Range(0, PlaybackState.BusCount)
             .Where(bus => after.IsDaw(bus) && (restorePreset || applyLayout || !before.IsDaw(bus))).ToArray();
+        // A lane move must preserve the actual L/R balance. Read all affected pairs in
+        // one property request, before writing any of the new routes.
+        Span<int> sourceIndex = stackalloc int[PairCount];
+        sourceIndex.Fill(-1);
+        List<MatrixRoute>? sources = null;
+        if (!restorePreset)
+        {
+            for (int i = 0; i < PairCount; i++)
+            {
+                var old = before.Channels[i];
+                var current = after.Channels[i];
+                if (old.Bus < 0 || current.Bus < 0 || (!applyLayout && old.Bus == current.Bus) ||
+                    old.Gain != current.Gain || current.Gain.Gain == 0) continue;
+                sources ??= [];
+                sourceIndex[i] = sources.Count;
+                int offset = old.Bus * 4;
+                sources.Add(physicalRoutes[i][offset]);
+                sources.Add(physicalRoutes[i][offset + 3]);
+            }
+        }
+        var stereo = sources is null ? Array.Empty<uint>() : backend.ReadRoutes(sources);
+        if (stereo.Length != (sources?.Count ?? 0)) throw new InvalidDataException("Unexpected stereo route count.");
         var routes = new List<MatrixRoute>();
         var gains = new List<uint>();
         for (int i = 0; i < after.Channels.Length; i++)
@@ -137,12 +161,9 @@ public sealed class PlaybackRouting
                 {
                     uint left = current.Gain.Gain;
                     uint right = left;
-                    if (!restorePreset && old.Bus >= 0 && current.Gain == old.Gain && left != 0)
-                    {
-                        int source = old.Bus * 4;
-                        uint[] stereo = backend.ReadRoutes([physicalRoutes[i][source], physicalRoutes[i][source + 3]]);
-                        if (stereo[0] != 0 || stereo[1] != 0) (left, right) = (stereo[0], stereo[1]);
-                    }
+                    int source = sourceIndex[i];
+                    if (source >= 0 && (stereo[source] != 0 || stereo[source + 1] != 0))
+                        (left, right) = (stereo[source], stereo[source + 1]);
                     desired[current.Bus * 4] = left;
                     desired[current.Bus * 4 + 3] = right;
                 }
@@ -280,12 +301,18 @@ public sealed class PlaybackRouting
 
     public RouteWeight[] ReadMap()
     {
-        var counts = backend.Counts;
-        var inputs = Addresses(counts.DevIn, counts.AppIn, PairCount * 2);
-        var outputs = Addresses(counts.DevOut, counts.AppOut, PairCount * 2);
-        var routes = inputs.SelectMany(input => outputs.Select(output => new MatrixRoute(input, output))).ToArray();
-        var gains = backend.ReadRoutes(routes);
-        return routes.Select((route, index) => new RouteWeight(route, gains[index])).Where(route => route.Gain != 0).ToArray();
+        if (mapRoutes is null)
+        {
+            var counts = backend.Counts;
+            var inputs = Addresses(counts.DevIn, counts.AppIn, PairCount * 2);
+            var outputs = Addresses(counts.DevOut, counts.AppOut, PairCount * 2);
+            mapRoutes = inputs.SelectMany(input => outputs.Select(output => new MatrixRoute(input, output))).ToArray();
+        }
+        var gains = backend.ReadRoutes(mapRoutes);
+        var active = new List<RouteWeight>();
+        for (int i = 0; i < mapRoutes.Length; i++)
+            if (gains[i] != 0) active.Add(new(mapRoutes[i], gains[i]));
+        return active.ToArray();
     }
 
     private static ChannelAddress[] Addresses(int device, int app, int virtualCount) =>
