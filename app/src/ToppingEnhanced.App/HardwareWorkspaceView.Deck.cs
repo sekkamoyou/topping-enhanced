@@ -13,17 +13,22 @@ internal sealed partial class HardwareWorkspaceView
 {
     internal sealed record DeckHardwareBinding(DeckTarget Target, HardwareEdit Edit);
 
-    internal IEnumerable<DeckTarget> DeckTargets()
+    internal readonly record struct DeckState(HardwareSnapshot? Snapshot, int Mix, bool Writable, bool IncludeMeters);
+
+    internal DeckState ReadDeckState()
     {
         window.Dispatcher.VerifyAccess();
         var current = backend;
         var snapshot = current?.Read() ?? latest;
         if (!preview && current is null && snapshot is not null)
             snapshot = snapshot with { Connected = false, Armed = false };
-        return DeckHardwareBindings(snapshot, mixBus, current is not null && !closing &&
-            workspaceRefresh.CurrentCount != 0 && CanEdit(snapshot), current is not null && !preview, endpointName)
-            .Select(binding => binding.Target).ToArray();
+        return new(snapshot, mixBus, current is not null && !closing &&
+            workspaceRefresh.CurrentCount != 0 && CanEdit(snapshot), current is not null && !preview);
     }
+
+    internal IEnumerable<DeckTarget> DeckTargets(DeckState state) =>
+        DeckHardwareBindings(state.Snapshot, state.Mix, state.Writable, state.IncludeMeters, endpointName)
+            .Select(binding => binding.Target);
 
     internal async Task<string?> ApplyDeckAsync(string target, string op, int? db, bool? flag,
         CancellationToken cancellationToken = default)

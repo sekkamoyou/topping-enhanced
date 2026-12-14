@@ -56,6 +56,23 @@ public sealed class StreamDeckTests
     }
 
     [Fact]
+    public void DeckStateReuseChecksBothSidesExpiryNamesLocksAndAvailability()
+    {
+        var target = new DeckTarget("bus:0", "Mix", true, true).WithMeterPeaks(-10, -20);
+        var frame = new DeckSnapshot(true, false, [target]);
+        Assert.True(frame.SameState(new(true, false, [target with { }])));
+        Assert.False(frame.SameState(frame with { Locked = true }));
+        Assert.False(frame.SameState(frame with { Online = false }));
+        Assert.False(frame.SameState(frame with { Targets = [target with { Name = "Renamed" }] }));
+        Assert.False(frame.SameState(frame with { Targets = [target.WithMeterPeaks(-10, -21)] }));
+        Assert.False(frame.SameState(frame with { Targets = [target.WithMeterPeaks()] }));
+        var meters = new ToppingEnhanced.Core.Dsp.PlaybackMeters([new(-10, -20)], [], []);
+        Assert.True(MainWindow.SameDeckMeters(meters, new([new(-10, -20)], [], [])));
+        Assert.False(MainWindow.SameDeckMeters(meters, new([new(-10, -21)], [], [])));
+        Assert.False(MainWindow.SameDeckMeters(meters, null));
+    }
+
+    [Fact]
     public void MeterFieldsAreAdditiveAndUnknownLevelsRemainUnknown()
     {
         var target = new DeckTarget("output:0", "Main", true, true);

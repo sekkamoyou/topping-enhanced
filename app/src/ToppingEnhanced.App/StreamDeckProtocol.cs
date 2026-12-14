@@ -16,6 +16,7 @@ internal sealed record DeckTarget(string Id, string Name, bool Available, bool W
         left = Measured(left);
         right = Measured(right);
         double? peak = left is double l && right is double r ? Math.Max(l, r) : left ?? right ?? Measured(mono);
+        if (Peak == peak && PeakL == left && PeakR == right) return this;
         return this with { Peak = peak, PeakL = left, PeakR = right };
     }
 }
@@ -24,6 +25,16 @@ internal sealed record DeckSnapshot(bool Online, bool Locked, IReadOnlyList<Deck
 {
     public int V => 1;
     public string Type => "state";
+
+    internal bool SameState(DeckSnapshot? other)
+    {
+        if (ReferenceEquals(this, other)) return true;
+        if (other is null || Online != other.Online || Locked != other.Locked || Targets.Count != other.Targets.Count)
+            return false;
+        for (int i = 0; i < Targets.Count; i++)
+            if (Targets[i] != other.Targets[i]) return false;
+        return true;
+    }
 }
 
 internal sealed record DeckResult(string Id, bool Ok, string? Error)

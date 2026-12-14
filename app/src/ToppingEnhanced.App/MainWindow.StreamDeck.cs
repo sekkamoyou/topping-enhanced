@@ -10,6 +10,7 @@ using System.Windows.Threading;
 using ToppingEnhanced.Core.Dsp;
 using ToppingEnhanced.Core.Endpoints;
 using ToppingEnhanced.Core.Models;
+using ToppingEnhanced.Core.Storage;
 
 namespace ToppingEnhanced.App;
 
@@ -105,6 +106,9 @@ public partial class MainWindow
         streamDeckGeneration++;
         streamDeck?.Dispose();
         streamDeck = null;
+        previousSnapshot = null;
+        previousInputs = default;
+        previousMeters = null;
         UpdatePolling();
     }
 
@@ -137,11 +141,23 @@ public partial class MainWindow
     private bool DeckBusy => closing || exiting || changingPairs;
     private bool DeckOnline => online && !DeckBusy;
 
+    private readonly record struct DeckInputs(PlaybackState State, PlaybackState Applied, int[] AppliedSlots,
+        ChannelConfiguration Config, int Pairs, bool Online, bool Armed, bool StreamAvailable, bool EndpointReady,
+        string Language, HardwareWorkspaceView.DeckState Hardware);
+    private DeckInputs previousInputs;
+    private PlaybackMeters? previousMeters;
+    private DeckSnapshot? previousSnapshot;
+
     private DeckSnapshot StreamDeckSnapshot()
     {
-        var targets = new List<DeckTarget>();
         var meters = deckMeterSampleAt is long sampled && Environment.TickCount64 - sampled <= DeckMeterLifetimeMs
             ? lastMeters : null;
+        var inputs = new DeckInputs(state, applied, appliedSlots, config, provisionedPairs, DeckOnline,
+            hardware.IsArmed, streamMixAvailable, streamEndpoint.Ready, L10n.Language, hardware.ReadDeckState());
+        if (previousSnapshot is not null && previousInputs == inputs && SameDeckMeters(previousMeters, meters))
+            return previousSnapshot;
+
+        var targets = new List<DeckTarget>(65);
         for (int slot = 0; slot < VirtualChannels.MaxVirtualPairs; slot++)
         {
             targets.Add(DescribeDspTarget($"virtual:{slot}", "virtual", slot, meters));
@@ -151,13 +167,22 @@ public partial class MainWindow
         for (int bus = 0; bus < PlaybackState.BusCount; bus++)
             targets.Add(DescribeDspTarget($"bus:{bus}", "bus", bus, meters));
         targets.Add(DescribeDspTarget("stream", "stream", 0, meters));
-        targets.AddRange(hardware.DeckTargets().Select(target => (target with
+        foreach (var target in hardware.DeckTargets(inputs.Hardware))
         {
-            Available = DeckOnline && target.Available,
-            Writable = DeckOnline && !readOnly && target.Available && target.Writable && hardware.IsArmed
-        }).WithMeterPeaks(target.PeakL, target.PeakR, target.Peak)));
-        return new(DeckOnline, !hardware.IsArmed, targets);
+            bool available = inputs.Online && target.Available;
+            bool writable = available && !readOnly && target.Writable && inputs.Armed;
+            targets.Add(available == target.Available && writable == target.Writable ? target :
+                (target with { Available = available, Writable = writable }).WithMeterPeaks(target.PeakL, target.PeakR, target.Peak));
+        }
+        previousInputs = inputs;
+        previousMeters = meters;
+        return previousSnapshot = new(inputs.Online, !inputs.Armed, targets);
     }
+
+    internal static bool SameDeckMeters(PlaybackMeters? a, PlaybackMeters? b) =>
+        ReferenceEquals(a, b) || a is not null && b is not null && a.StreamMix == b.StreamMix &&
+        a.Channels.AsSpan().SequenceEqual(b.Channels) && a.Buses.AsSpan().SequenceEqual(b.Buses) &&
+        a.Loopbacks.AsSpan().SequenceEqual(b.Loopbacks);
 
     private DeckTarget DescribeDspTarget(string target, string kind, int index, PlaybackMeters? meters)
     {
@@ -216,7 +241,7 @@ public partial class MainWindow
         if (kind is "input" or "output" or "hwloop" or "gate")
         {
             if (!DeckOnline || !hardware.IsConnected) return "offline";
-            var entry = hardware.DeckTargets().FirstOrDefault(candidate => candidate.Id == target);
+            var entry = hardware.DeckTargets(hardware.ReadDeckState()).FirstOrDefault(candidate => candidate.Id == target);
             if (entry is null || !entry.Available) return "unavailable";
             if (!hardware.IsArmed) return "locked";
             if (!entry.Writable) return "unavailable";
