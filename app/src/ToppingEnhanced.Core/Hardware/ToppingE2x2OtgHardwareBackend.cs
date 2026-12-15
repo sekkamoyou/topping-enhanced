@@ -43,7 +43,10 @@ public sealed class ToppingE2x2OtgHardwareBackend : IHardwareControlBackend
         driverState = driver.Read();
         scalarFallback = stateStore?.Merge(driverState.InstanceId, EmptyWorkspace, prune: false) ?? EmptyWorkspace;
         // No connect/handshake packet. Opening the shared input pipe is enough to observe traffic.
-        reader = Task.Run(ReadReportsAsync);
+        reader = hid is Win32HidTransport device
+            ? Task.Factory.StartNew(() => ReadBlocking(device), CancellationToken.None,
+                TaskCreationOptions.LongRunning, TaskScheduler.Default)
+            : Task.Run(ReadReportsAsync);
     }
 
     public HardwareSnapshot Read()
@@ -420,6 +423,29 @@ public sealed class ToppingE2x2OtgHardwareBackend : IHardwareControlBackend
             throw new InvalidOperationException("Hardware Control Mode changed before the edit was sent. Try the control again.");
     }
 
+    private void ReadBlocking(Win32HidTransport device)
+    {
+        try { device.ReadBlocking(ProcessReport, lifetime.Token); }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (IOException) { }
+        finally { lock (gate) { connected = false; armed = false; } }
+    }
+
+    private void ProcessReport(ReadOnlySpan<byte> report)
+    {
+        if (!TryDecode(report, out var message)) return;
+        lock (gate)
+        {
+            if (IsMeter(message.Selector)) meters[message.Selector] = (MeterDb(message.Value), clock.GetTimestamp());
+            else if (IsStateFeedback(message) &&
+                (!observed.TryGetValue(message.Selector, out int old) || old != message.Value))
+            {
+                observed[message.Selector] = message.Value;
+                published = null;
+            }
+        }
+    }
+
     private async Task ReadReportsAsync()
     {
         byte[] buffer = new byte[ReportLength];
@@ -429,17 +455,7 @@ public sealed class ToppingE2x2OtgHardwareBackend : IHardwareControlBackend
             {
                 int length = await hid.ReadAsync(buffer, lifetime.Token).ConfigureAwait(false);
                 if (length == 0) break;
-                if (!TryDecode(buffer.AsSpan(0, length), out var message)) continue;
-                lock (gate)
-                {
-                    if (IsMeter(message.Selector)) meters[message.Selector] = (MeterDb(message.Value), clock.GetTimestamp());
-                    else if (IsStateFeedback(message) &&
-                        (!observed.TryGetValue(message.Selector, out int old) || old != message.Value))
-                    {
-                        observed[message.Selector] = message.Value;
-                        published = null;
-                    }
-                }
+                ProcessReport(buffer.AsSpan(0, length));
             }
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }

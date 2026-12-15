@@ -28,6 +28,44 @@ public sealed class Win32HidTransport : IHidTransport
         catch { handle.Dispose(); throw; }
     }
 
+    // Only the dedicated backend thread enters here. Never cancel a shared pool thread.
+    internal void ReadBlocking(Action<ReadOnlySpan<byte>> receive, CancellationToken token)
+    {
+        uint readerId = GetCurrentThreadId();
+        using var thread = OpenThread(0x0001, false, readerId); // THREAD_TERMINATE for CancelSynchronousIo
+        if (thread.IsInvalid) throw new IOException(new Win32Exception(Marshal.GetLastWin32Error()).Message);
+        using var handle = Open(DevicePath, ReadAccess, asynchronous: false);
+        ValidateCollection(handle);
+        input.Dispose();
+        using var stream = new FileStream(handle, FileAccess.Read, bufferSize: 1, isAsync: false);
+        using var stopped = new ManualResetEventSlim();
+        using var registration = token.Register(() =>
+        {
+            // Register invokes inline if the token was already canceled.
+            if (GetCurrentThreadId() == readerId) return;
+            // Cancellation can race between the token check and entry into ReadFile.
+            do { CancelSynchronousIo(thread); } while (!stopped.Wait(10));
+        });
+        try
+        {
+            Span<byte> report = stackalloc byte[E2x2OtgHidProtocol.ReportLength];
+            while (!token.IsCancellationRequested)
+            {
+                int length = stream.Read(report);
+                if (length == 0) break;
+                receive(report[..length]);
+            }
+        }
+        finally { stopped.Set(); }
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern SafeWaitHandle OpenThread(uint access, bool inherit, uint id);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CancelSynchronousIo(SafeWaitHandle thread);
+
     public ValueTask<int> ReadAsync(Memory<byte> report, CancellationToken cancellationToken) =>
         input.ReadAsync(report, cancellationToken);
 
@@ -71,9 +109,9 @@ public sealed class Win32HidTransport : IHidTransport
         if (status != 0) throw new IOException($"HID interface enumeration failed (CONFIGRET 0x{status:X}).");
     }
 
-    private static SafeFileHandle Open(string path, uint access)
+    private static SafeFileHandle Open(string path, uint access, bool asynchronous = true)
     {
-        var handle = CreateFileW(path, access, 3, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero);
+        var handle = CreateFileW(path, access, 3, IntPtr.Zero, 3, asynchronous ? 0x40000000u : 0u, IntPtr.Zero);
         if (!handle.IsInvalid) return handle;
         int error = Marshal.GetLastWin32Error();
         handle.Dispose();
