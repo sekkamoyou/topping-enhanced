@@ -50,7 +50,7 @@ $rows | Where-Object {
 
 ## Check an OBS recording offline
 
-A fault downstream of WASAPI may leave every CSV row clean. For a separate offline check, the repository includes a small Node.js utility. It requires Node.js 24 and the `ffmpeg` and `ffprobe` command-line tools on PATH. The mixer itself does not need these tools.
+In the [three-track test](LOOPBACK-TRIALS.md), OBS recordings contained simultaneous silent intervals while the independent inputs stayed clean. For a separate offline check, the repository includes a small Node.js utility. It requires Node.js 24 and the `ffmpeg` and `ffprobe` command-line tools on PATH. The mixer itself does not need these tools.
 
 Use a local Matroska recording with two or more separately recorded stereo PCM signed 16-bit little-endian tracks, all starting together at the same sample rate. For a controlled test, keep a different continuous signal on each track. Run from the repository root.
 
