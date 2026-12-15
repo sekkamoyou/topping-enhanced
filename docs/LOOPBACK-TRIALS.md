@@ -12,7 +12,7 @@ A test client sent a different continuous tone on each of six channels at approx
 | Loopback 3+4 · rec/sd4 | WASAPI virtual 21/22 | 691 / 773 Hz |
 | Loopback 5+6 · rec/sd5 | WASAPI virtual 23/24 | 1103 / 1259 Hz |
 
-Cantabile was started with a separate configuration and automatic engine startup disabled. Initial setup required interaction, so it was closed without starting the engine. The ASIO client exercised the actual driver. The user's Cantabile project, plugin chain and game were outside the test.
+The initial four OBS recordings below used a dedicated ASIO test client. A later [Cantabile run](#cantabile-with-the-saved-plugin-chain) exercised the saved song and plugins separately.
 
 ## Independent observer
 
@@ -53,6 +53,25 @@ Both trials used the same dynamic buffer limit, three audio sources, separate tr
 The second recording contained 440 and 584 consecutive zero frames across a packet boundary on every track. Both extraction methods agreed. Timestamps were continuous and removing the zero run restored the expected waveform. In the corresponding diagnostic interval all three inputs had no position gaps, discontinuities or clock jumps. Maximum clock spacing error in the interval was 0.070 ms. OBS logged no corresponding buffer increase or restart. The two independent captures had no frame gaps, repeats, waveform or phase errors, underruns or ASIO errors. Their largest timestamp spacing errors across the full runs were 10.297 and 10.368 ms.
 
 The [offline checker](LOOPBACK-DIAGNOSTICS.md#check-an-obs-recording-offline) identified the same three events and the one clean recording from the four sets of raw PCM buffers extracted on Windows. The Windows host used Node.js 20 and the EBML extractor because the FFmpeg command-line programs were unavailable. The CLI was separately tested with Node.js 24 and a synthetic three-track MKV on macOS.
+
+## Cantabile with the saved plugin chain
+
+Cantabile 4.0.4328 ran from a copy of the existing configuration in a separate [settings folder](https://www.cantabilesoftware.com/guides/settingsFolder). The song file matched the original hash. The test remapped the audio ports in the copied configuration to ASIO virtual input 17/18 and output 19/20. Only these four ASIO channels were open. A synthetic stereo signal replaced the physical microphone. The other two sources remained independent WASAPI streams.
+
+Cantabile was the only TOPPING ASIO client. Its log confirmed both ASIO and engine startup at 44.1 kHz and 512 frames. The song loaded RX 8 Voice De-noise, Lisp x64 and LoudMax in series. Both 367 and 439 Hz reached the output in a nine-second check. A bypass-only copy produced silence, so a separate direct input-to-output route served as the control. The direct route preserved an amplitude of 0.001800. The saved chain produced 0.000632 to 0.001174 on the left and 0.000633 to 0.001146 on the right. This confirms signal processing by the chain as a whole, without attributing a specific change to an individual plugin.
+
+OBS had device timestamps disabled on all three separate sources. Each independent capture ran for 145 seconds. Both recordings used the same song and plugin settings.
+
+| Run | OBS duration | Frames per track | OBS added 46 ms before recording | Interior zero runs ≥32 frames | Device timestamp reversals |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 142.036 s | 6,263,808 | 3.360 s before | 0 | 1 |
+| 2 | 141.293 s | 6,231,040 | 3.971 s before | 0 | 3 |
+
+The original PCM matched across two extraction methods. Neither run had a frame gap, repeat, clipping, phase anomaly or container timestamp discontinuity. Maximum capture timestamp spacing errors were 11.022 and 10.539 ms respectively. The waveforms remained continuous.
+
+All six runs used dynamic buffering with the same maximum of 1,044 ms. The four test-client recordings had no logged pre-recording buffer increase and three contained a common gap. Both Cantabile recordings had a logged 46 ms increase before recording and neither contained a common gap. There were no logged buffer increases during recording. The absence of an increase in the log does not establish the initial buffer depth. The ASIO client and the observed buffering behavior changed together, so the comparison cannot isolate the effect of either.
+
+The seven original configuration, song, rack and plugin files matched their pre-test hashes. The driver matrix, output gains, Windows default roles, meter setting and clock parameters returned to their starting values. Neither the physical microphone nor the physical hardware loopback tap was tested.
 
 ## Conclusions and limits
 
