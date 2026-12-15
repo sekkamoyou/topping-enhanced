@@ -101,6 +101,8 @@ public sealed class LiveSmokeTests(ITestOutputHelper output)
             finally
             {
                 await hardware.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
+                // Disposal must await the inner reader task, including asynchronous cleanup.
+                Assert.False(hardware.Read().Connected);
             }
         }
     }

@@ -28,8 +28,9 @@ public sealed class Win32HidTransport : IHidTransport
         catch { handle.Dispose(); throw; }
     }
 
-    // Only the dedicated backend thread enters here. Never cancel a shared pool thread.
-    internal void ReadBlocking(Action<ReadOnlySpan<byte>> receive, CancellationToken token)
+    // Keep every read on the dedicated thread. Only registration cleanup may yield,
+    // after stopped.Set() releases the callback and before its handles are disposed.
+    internal async Task ReadBlockingAsync(Action<ReadOnlySpan<byte>> receive, CancellationToken token)
     {
         uint readerId = GetCurrentThreadId();
         using var thread = OpenThread(0x0001, false, readerId); // THREAD_TERMINATE for CancelSynchronousIo
@@ -39,7 +40,7 @@ public sealed class Win32HidTransport : IHidTransport
         input.Dispose();
         using var stream = new FileStream(handle, FileAccess.Read, bufferSize: 1, isAsync: false);
         using var stopped = new ManualResetEventSlim();
-        using var registration = token.Register(() =>
+        await using var registration = token.Register(() =>
         {
             // Register invokes inline if the token was already canceled.
             if (GetCurrentThreadId() == readerId) return;

@@ -44,8 +44,8 @@ public sealed class ToppingE2x2OtgHardwareBackend : IHardwareControlBackend
         scalarFallback = stateStore?.Merge(driverState.InstanceId, EmptyWorkspace, prune: false) ?? EmptyWorkspace;
         // No connect/handshake packet. Opening the shared input pipe is enough to observe traffic.
         reader = hid is Win32HidTransport device
-            ? Task.Factory.StartNew(() => ReadBlocking(device), CancellationToken.None,
-                TaskCreationOptions.LongRunning, TaskScheduler.Default)
+            ? Task.Factory.StartNew(() => ReadBlockingAsync(device), CancellationToken.None,
+                TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap()
             : Task.Run(ReadReportsAsync);
     }
 
@@ -423,9 +423,9 @@ public sealed class ToppingE2x2OtgHardwareBackend : IHardwareControlBackend
             throw new InvalidOperationException("Hardware Control Mode changed before the edit was sent. Try the control again.");
     }
 
-    private void ReadBlocking(Win32HidTransport device)
+    private async Task ReadBlockingAsync(Win32HidTransport device)
     {
-        try { device.ReadBlocking(ProcessReport, lifetime.Token); }
+        try { await device.ReadBlockingAsync(ProcessReport, lifetime.Token).ConfigureAwait(false); }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (IOException) { }
         finally { lock (gate) { connected = false; armed = false; } }
