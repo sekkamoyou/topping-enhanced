@@ -47,3 +47,19 @@ $rows | Where-Object {
 - Clock jumps alone cannot establish a click, missing samples or an OBS fault. Compare with frame positions, the OBS log and the separate audio tracks at the same time. Convert UTC to the time zone used by each log.
 - Clean rows do not rule out clipping, distortion already present in the audio, an ASIO processing overrun upstream, or a problem downstream of this separate client. The mixer does not read Cantabile's plugin timings, OBS buffers or the viewer's stream.
 - For a controlled test, use a known synthetic signal and examine the recorded waveforms. Do not play test tones during a broadcast.
+
+## Check an OBS recording offline
+
+A fault downstream of WASAPI may leave every CSV row clean. For a separate offline check, the repository includes a small Node.js utility. It requires Node.js 24 and the `ffmpeg` and `ffprobe` command-line tools on PATH. The mixer itself does not need these tools.
+
+Use a local Matroska recording with two or more separately recorded stereo PCM signed 16-bit little-endian tracks, all starting together at the same sample rate. For a controlled test, keep a different continuous signal on each track. Run from the repository root.
+
+```powershell
+node scripts/check-obs-pcm.mjs recording.mkv
+# If the file also contains a mix, select only the desired container stream indexes.
+node scripts/check-obs-pcm.mjs recording.mkv 1 2 3
+```
+
+The script reads one track at a time without decoding, resampling or writing extracted audio. It reports interior runs of at least 32 consecutive all-zero stereo frames that have **exactly the same frame index and length on every selected track**. It excludes leading and trailing padding. Positions are relative to each track's first PCM frame. The check compares payloads in order and does not check container timestamp continuity. A gap in a timestamp alone will not appear.
+
+An intentional simultaneous mute can also produce this pattern. Real speech, noise processing or a silent source can mask a common boundary. A negative result does not rule out distortion. Lossy recordings such as AAC are unsuitable for this exact-zero test, even if later converted to PCM.
