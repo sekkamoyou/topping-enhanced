@@ -78,6 +78,33 @@ public sealed class LiveSmokeTests(ITestOutputHelper output)
         output.WriteLine("HID writes: 0; DSP writes: 0.");
     }
 
+    [LiveSmoke]
+    public async Task NativeReaderCancelsDuringStartupAndReopensForReports()
+    {
+        // A decorator selects the generic transport path. Exercise the same direct
+        // connection as the desktop app, including shutdown before the first read.
+        foreach (bool waitForInput in new[] { false, true, false, true })
+        {
+            var hid = new Win32HidTransport(readOnly: true);
+            var hardware = new ToppingE2x2OtgHardwareBackend(hid, new MockHardwareDriver(), readOnly: true);
+            try
+            {
+                if (!waitForInput) continue;
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                while (hardware.Read() is { Connected: true, Meters.Count: 0 })
+                    await Task.Delay(10, timeout.Token);
+                var state = hardware.Read();
+                Assert.True(state.Connected);
+                Assert.False(state.Armed);
+                Assert.NotEmpty(state.Meters);
+            }
+            finally
+            {
+                await hardware.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
+            }
+        }
+    }
+
     private sealed class ReadOnlyHid(IHidTransport transport) : IHidTransport
     {
         private int reports, framed;

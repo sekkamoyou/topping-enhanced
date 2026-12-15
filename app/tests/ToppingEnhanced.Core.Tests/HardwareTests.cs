@@ -565,6 +565,33 @@ public sealed class HardwareTests
         Assert.False(updated.Armed);
     }
 
+    [Fact]
+    public async Task RepeatedLevelsRefreshOnlyTheirOwnMeterAndDoNotChangeFeedback()
+    {
+        var clock = new FrozenClock();
+        var hid = new MockHidTransport();
+        await using var backend = new ToppingE2x2OtgHardwareBackend(hid, new MockHardwareDriver(), clock);
+        hid.QueueReport(Encode(new(0x4701, -520)));
+        hid.QueueReport(Encode(new(0x4801, -280)));
+        await WaitFor(() => backend.Read().Meters.Count == 2);
+        var first = backend.Read();
+        clock.Now = 450;
+        hid.QueueReport(Encode(new(0x4701, -520)));
+        hid.QueueReport(Encode(new(MonitorBlend, 60)));
+        hid.QueueReport(Encode(new(MonitorBlend, 101)));
+        hid.QueueReport(Encode(new(PhoneGain, 1)));
+        await WaitFor(() => backend.Read().Observed.ContainsKey(PhoneGain));
+        clock.Now = 501;
+        var current = backend.Read();
+        Assert.Equal(60, current.Observed[MonitorBlend]);
+        Assert.Equal(-52, current.Meters[0x4701]);
+        Assert.False(current.Meters.ContainsKey(0x4801));
+        Assert.Equal(-28, first.Meters[0x4801]);
+        clock.Now = 951;
+        Assert.Empty(backend.Read().Meters);
+        Assert.Empty(hid.Writes);
+    }
+
     private sealed class FrozenClock : TimeProvider
     {
         // A busy runner can delay the test past the meter's real-time expiry.
