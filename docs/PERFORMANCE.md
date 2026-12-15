@@ -1,6 +1,6 @@
 # Windows mixer performance
 
-The process comparison uses three local revisions, ending at `7aa5ebe`. The baseline is `beta` at `e4cfec4`. The first pass at `4dd39cb` separates meter updates from other controls, redraws LEDs only when the number of lit segments changes, and reuses unchanged DSP routing calculations. The remaining commits add hardware snapshot reuse, background polling changes, DSP and routing optimizations, Stream Deck caching, and duplicate-save detection.
+The connected-device comparison uses `beta` and `7aa5ebe`. The mock benchmark also includes an intermediate revision. The baseline is `beta` at `e4cfec4`. The first pass at `4dd39cb` separates meter updates from other controls, redraws LEDs only when the number of lit segments changes, and reuses unchanged DSP routing calculations. The remaining commits add hardware snapshot reuse, background polling changes, DSP and routing optimizations, Stream Deck caching, and duplicate-save detection.
 
 ## What changes during use
 
@@ -12,9 +12,44 @@ The process comparison uses three local revisions, ending at `7aa5ebe`. The base
 
 ## Scope
 
-Tests used Windows x64 and .NET 9.0.23 Release with tiered compilation disabled and mock hardware. Results characterize the WPF app and managed code on one host. They do not establish USB round-trip latency, driver CPU cost, or battery life.
+Tests used Windows x64 and .NET 9.0.23 Release with tiered compilation disabled. The connected-device runs below are separate from the earlier mock benchmarks. Results characterize the WPF app and managed code on one host. They do not establish USB round-trip latency, driver CPU cost, or battery life.
 
-## Whole WPF process
+## Connected E2x2 OTG and Stream Deck Neo
+
+Both builds opened the E2x2 OTG in read-only mode at 44.1 kHz with a 512-frame buffer, driver 5.74.0.18179, API 5.74.0.0 and DSP protocol 2. The device exposed 24 virtual inputs and 26 virtual outputs. Of 1,848 matrix routes, 42 were active. Hashes of the full matrix and 44 output gains matched across both builds, before and after the checks. The probes issued no DSP or HID writes.
+
+### Live WPF process
+
+Each build ran with an offscreen 1320 × 800 window, isolated settings and logs, no tray icon and no Deck connection for this measurement. Each state used three 5-second samples following 6 seconds of warm-up for the visible window and 3 seconds for each subsequent state. CPU times are process milliseconds per elapsed second.
+
+| Window | Beta B/s | Final B/s | Allocation reduction | Beta CPU ms/s | Final CPU ms/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Visible | 2,958,696 | 253,823 | 91.42% | 29.166 | 31.249 |
+| Hidden | 2,944,700 | 157,372 | 94.66% | 23.957 | 31.248 |
+| Restored | 2,959,853 | 240,673 | 91.87% | 21.874 | 31.248 |
+
+The optimized process used more CPU time in this first run. While hidden, it ran about four DSP exchanges and four hardware ticks per second, with zero meter pushes. After restore, it returned to about 21.33 DSP exchanges and 12.80 hardware ticks per second.
+
+### CPU follow-up
+
+To check the higher CPU times, four independent processes ran in the order below. Each process warmed up for 6 seconds visible and 3 seconds hidden before the corresponding 6-second visible and 15-second hidden samples. Each hidden sample received exactly 7,500 HID reports.
+
+| Run | Build | Visible CPU ms/s | Hidden CPU ms/s | Visible million cycles/s | Hidden million cycles/s | Hidden managed B/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | Final | 36.453 | 35.415 | 152.850 | 113.427 | 157,251 |
+| 2 | Beta | 26.040 | 22.917 | 207.526 | 174.834 | 2,952,622 |
+| 3 | Beta | 33.854 | 27.084 | 209.787 | 173.777 | 2,955,485 |
+| 4 | Final | 39.068 | 20.833 | 160.597 | 121.595 | 157,257 |
+
+The optimized build used more visible CPU time in both paired comparisons. Hidden CPU time varied with run order. Process cycles measured with `QueryProcessCycleTime` fell in both states in both comparisons. The allocation reduction reproduced, but these runs do not establish a CPU time improvement.
+
+### Live data and plugin checks
+
+- Both builds returned 58 meter values on each of 176 requests over six seconds after a 1.2-second warm-up. The mean property 301 read fell from 9.628 to 3.961 µs and allocated 2,920 versus 1,272 bytes per call. Property 300 was off in both read-only sessions, so every DSP value was −120 dB. This measures response handling only. Both builds had fresh HID meter data in 92 of 92 hardware samples.
+- The installed plugin (1.2.0.2, Stream Deck 7.6.1.23033) differs from the repository manifest (0.8.0.0). For each build, a temporary read-only server used the configured pipe while the installed mixer was closed. The client process ID matched the installed plugin. Both servers sent an initial frame and two heartbeats without errors, with 65 targets, 10 available and none writable. The pipe closed after each run. This checks connectivity and transmission. The test did not observe the physical display, press buttons, change audio levels or measure moving DSP peaks.
+- The unmodified `LiveSmokeTests` expected 12/12 virtual channels and failed its channel count assertion. A temporary copy with only those expected counts changed to 24/26 passed the remaining checks. The original test remains unchanged.
+
+## Mock hardware — whole WPF process
 
 With Stream Deck disabled, the final build allocated **89.98% fewer managed bytes per second while visible** and **95.74% fewer while hidden** than beta. The hidden window allocated 60.13% fewer bytes per second than the first pass. Allocation rate measures how much managed memory is allocated over time. It does not measure retained memory or working set.
 
@@ -34,7 +69,7 @@ Each revision ran in a separate process with a 1320 × 800 offscreen WPF window 
 
 The harness used deltas of `GC.GetTotalAllocatedBytes(true)` and `Process.TotalProcessorTime`. In each state the baseline accumulated 15.625 ms of CPU time and both optimized builds registered below the counter resolution. The difference was one timer increment, so the **CPU comparison is inconclusive**.
 
-## Isolated hardware UI tick
+## Mock hardware — isolated hardware UI tick
 
 The same STA thread ran 1,000 warm-up calls to `HardwareWorkspaceView.TickAsync`, then seven batches of 2,000 calls each with a populated mock workspace and 23 stable HID levels. The table gives batch medians. It excludes periodic driver refresh, window composition and GPU work.
 
@@ -47,7 +82,7 @@ The same STA thread ran 1,000 warm-up calls to `HardwareWorkspaceView.TickAsync`
 
 All rows measure steady input with unchanged control values and meter levels. A separate test changed mock HID input in an offscreen WPF window, checked the number of lit segments in the drawing, hid the window, and restored it with updated levels. The drawing changed from 9 to 13 lit segments, then showed 6 after restore. No meter pushes occurred while hidden.
 
-## Focused comparisons
+## Mock hardware — focused comparisons
 
 Numbers are medians of seven warmed batches. Time and current-thread allocation are per operation. The DSP rows compare `e0012a1` and `93d49a1`. The other rows compare beta and the final build.
 
