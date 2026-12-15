@@ -1,6 +1,6 @@
 # Windows mixer performance
 
-The connected-device comparison uses `beta` and `7aa5ebe`. The mock benchmark also includes an intermediate revision. The baseline is `beta` at `e4cfec4`. The first pass at `4dd39cb` separates meter updates from other controls, redraws LEDs only when the number of lit segments changes, and reuses unchanged DSP routing calculations. The remaining commits add hardware snapshot reuse, background polling changes, DSP and routing optimizations, Stream Deck caching, and duplicate-save detection.
+The original connected-device comparison uses `beta` and `7aa5ebe`. The mock benchmark also includes an intermediate revision. The baseline is `beta` at `e4cfec4`. The first pass at `4dd39cb` separates meter updates from other controls, redraws LEDs only when the number of lit segments changes, and reuses unchanged DSP routing calculations. The remaining commits add hardware snapshot reuse, background polling changes, DSP and routing optimizations, Stream Deck caching, and duplicate-save detection.
 
 ## What changes during use
 
@@ -13,6 +13,55 @@ The connected-device comparison uses `beta` and `7aa5ebe`. The mock benchmark al
 ## Scope
 
 Tests used Windows x64 and .NET 9.0.23 Release with tiered compilation disabled. The connected-device runs below are separate from the earlier mock benchmarks. Results characterize the WPF app and managed code on one host. They do not establish USB round-trip latency, driver CPU cost, or battery life.
+
+## HID reader trials
+
+The later HID trials use the already optimized `72b724c` as their common baseline. The sections below this comparison describe the earlier revisions through `7aa5ebe`.
+
+**Decision.** Use A for the direct Windows reader. It had the lowest visible process cycle rate and virtually the same hidden rate as B. B had shorter worst-case disposal in this sample, but required unsafe native buffer management. C alone left the main scheduling cost in place. The trials were independent. No combinations were benchmarked.
+
+| Build | Read strategy |
+| --- | --- |
+| Baseline · `72b724c` | Asynchronous FileStream with ThreadPool continuations |
+| A · `190318d` | Dedicated thread with synchronous FileStream reads and one reusable 17-byte buffer |
+| B · `f5732c2` | Dedicated thread with native overlapped reads, a reusable event and one outstanding request |
+| C · `579c833` | Baseline reader with the last validated feedback per selector applied on snapshot reads or relevant edits |
+
+The E2x2 OTG ran at 44.1 kHz with a 512-frame buffer. The WPF harness used the real read-only Win32 transport directly. It recorded timestamps into preallocated storage. After warm-up each process ran visible and hidden for 10 seconds each. The first pass ran baseline, A, B, C. The second reversed both the build order and the window order. Processes ran sequentially. The reference reader ran separately from the timing tests.
+
+| Build | Window | Process Mcycles/s | UI Mcycles/s | CPU ms/s | Allocated B/s | ThreadPool completions/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline | Visible | 155.51 | 19.80 | 30.47 | 228,492 | 1,022.0 |
+| A | Visible | 42.74 | 20.32 | 3.12 | 232,275 | 22.0 |
+| B | Visible | 45.73 | 22.49 | 1.56 | 254,546 | 22.0 |
+| C | Visible | 154.91 | 17.44 | 27.34 | 205,980 | 1,022.0 |
+| Baseline | Hidden | 118.73 | 3.95 | 25.78 | 142,828 | 1,004.7 |
+| A | Hidden | 19.37 | 4.06 | 4.69 | 142,860 | 4.7 |
+| B | Hidden | 19.33 | 4.16 | 3.12 | 142,692 | 4.6 |
+| C | Hidden | 121.47 | 4.05 | 28.12 | 142,895 | 1,004.7 |
+
+A reduced total process cycles by 72.5% visible and 83.7% hidden. Its visible allocation rate was 1.7% higher. No GC occurred during any timed interval. The Windows CPU time counter advanced in 15.625 ms increments, so these short runs give limited precision for small differences between A and B. Neither the cycle count nor the allocation rate measures audio latency.
+
+### Read integrity and lifecycle
+
+| Build | Reports in 40 s | Highest interval p99 | Maximum interval | Reference matches | Close p95 | Maximum close |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 20,000 | 2.164 ms | 2.308 ms | 2,911/2,911 | 0.238 ms | 1.081 ms |
+| A | 20,001 | 2.125 ms | 2.346 ms | 2,902/2,902 | 0.453 ms | 2.157 ms |
+| B | 19,999 | 2.205 ms | 2.548 ms | 2,902/2,902 | 0.288 ms | 0.430 ms |
+| C | 20,000 | 2.216 ms | 2.328 ms | 2,911/2,911 | 0.231 ms | 0.374 ms |
+
+All four builds received about 500 reports/s. No interval exceeded 5 ms. Byte comparisons against an independent shared handle found no mismatches in the aligned samples. A one-report difference across timed windows is consistent with sampling boundaries. These checks cannot establish indefinite lossless operation.
+
+Each build passed 365 tests, 96 cancellation and disposal trials across four timing cases, and a reopen check. No sustained handle growth or post-close reports were observed. The device remained plugged in. Meter checks covered the 500 ms lifetime, expiry at 501 ms and recovery. No live non-meter state changes occurred during the trial, so automated tests covered that feedback path. The matrix, output gains, metering setting, sample rate and buffer matched after the trials.
+
+A uses a separate validated synchronous input handle for the lifetime of the dedicated reader. The generic asynchronous path remains in use for wrapped transports. Cancellation targets the dedicated thread and waits for the read loop to leave before releasing its resources. See [Microsoft's synchronous I/O cancellation guidance](https://learn.microsoft.com/en-us/windows/win32/fileio/canceling-pending-i-o-operations).
+
+### Selected reader verification
+
+Commit `93a7f5e` added two regression tests to A. The first exercises immediate cancellation and reopen with the actual HID transport and an isolated driver stub. The second checks that a repeated meter reading extends only its own lifetime and that invalid feedback cannot replace a valid value. All 367 Release tests passed with both live smoke and Node checks enabled.
+
+An additional WPF run with actual E2x2 OTG input verified dynamic meters on display and restore. With the window hidden, the app kept reading HID reports and stopped pushing UI updates. With a temporary Deck client connected, live levels continued to change while hidden. This client received 68 state frames for 65 targets, including 60 distinct frames and no errors. The test restored property 300 and verified all 1,848 routes and 44 output gains. It used no physical Deck buttons and issued no HID writes.
 
 ## Connected E2x2 OTG and Stream Deck Neo
 
