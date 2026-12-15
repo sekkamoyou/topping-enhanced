@@ -15,31 +15,66 @@ internal static class Timing
 
     private static double NowMs() => Stopwatch.GetTimestamp() * (1000.0 / Stopwatch.Frequency);
 
-    // Reject low correlation, ambiguous echoes and markers straddling a capture gap.
-    internal static double? Detect(float[] audio, double[] time, int used, int rate, double sent)
+    // Packet timestamps can overlap slightly even when device frame positions are
+    // contiguous. Preserve the QPC of the packet containing the first marker frame.
+    private readonly record struct Packet(int Start, int Length, double FirstMs, bool Gap, bool Suspect = false);
+
+    // Mark both packets at a timing jump. Never move a timestamp to make the clock look smooth.
+    private static double CheckClock(List<Packet> packets, int rate)
     {
-        int start = Array.BinarySearch(time, 0, used, sent);
-        if (start < 0) start = ~start;
-        double best = 0, second = 0;
-        int index = -1;
-        double norm = Pattern.Length * .002 * .002;
-        for (int i = start; i + Pattern.Length <= used && time[i] < sent + 120; i++)
+        double maximum = 0;
+        for (int i = 1; i < packets.Count; i++)
         {
-            double dot = 0, power = 0;
-            for (int j = 0; j < Pattern.Length; j++)
-            {
-                double sample = audio[i + j];
-                dot += sample * Pattern[j];
-                power += sample * sample;
-            }
-            if (power < 1e-12) continue;
-            double score = Math.Abs(dot) / Math.Sqrt(norm * power);
-            if (score > best) { second = best; best = score; index = i; }
-            else if (score > second) second = score;
+            var previous = packets[i - 1];
+            double delta = packets[i].FirstMs - previous.FirstMs;
+            double error = Math.Abs(delta - previous.Length * 1000.0 / rate);
+            maximum = Math.Max(error, maximum);
+            if (error < 1 && !packets[i].Gap && delta > 0) continue;
+            packets[i - 1] = previous with { Suspect = true };
+            packets[i] = packets[i] with { Suspect = true };
         }
-        if (best < .7 || second > .90 * best) return null;
-        double span = time[index + Pattern.Length - 1] - time[index];
-        return Math.Abs(span - (Pattern.Length - 1) * 1000.0 / rate) <= .25 ? time[index] - sent : null;
+        return maximum;
+    }
+
+    private static double? Detect(float[] audio, List<Packet> packets, int rate, double sent, out bool suspect)
+    {
+        suspect = false;
+        double best = 0, second = 0, delay = 0;
+        double norm = Pattern.Length * .002 * .002;
+        int used = packets.Count == 0 ? 0 : packets[^1].Start + packets[^1].Length;
+        for (int p = 0; p < packets.Count; p++)
+        {
+            var packet = packets[p];
+            if (packet.FirstMs >= sent + 120 || packet.FirstMs + packet.Length * 1000.0 / rate < sent) continue;
+            int limit = Math.Min(used, packet.Start + packet.Length + Pattern.Length - 1);
+            for (int next = p + 1; next < packets.Count && packets[next].Start < limit; next++)
+                if (packets[next].Gap) limit = packets[next].Start;
+            for (int i = packet.Start; i + Pattern.Length <= limit; i++)
+            {
+                double ms = packet.FirstMs + (i - packet.Start) * 1000.0 / rate - sent;
+                if (ms < 0 || ms >= 120) continue;
+                double dot = 0, power = 0;
+                for (int j = 0; j < Pattern.Length; j++)
+                {
+                    double sample = audio[i + j];
+                    dot += sample * Pattern[j];
+                    power += sample * sample;
+                }
+                if (power < 1e-12) continue;
+                double score = Math.Abs(dot) / Math.Sqrt(norm * power);
+                if (score > best)
+                {
+                    second = best;
+                    best = score;
+                    delay = ms;
+                    suspect = packet.Suspect;
+                    for (int k = p + 1; k < packets.Count && packets[k].Start < i + Pattern.Length; k++)
+                        suspect |= packets[k].Suspect;
+                }
+                else if (score > second) second = score;
+            }
+        }
+        return best < .7 || second > .90 * best ? null : delay;
     }
 
     public static void SelfTest()
@@ -47,8 +82,8 @@ internal static class Timing
         foreach (int rate in new[] { 44100, 48000, 96000 })
         {
             var audio = new float[rate / 5];
-            var times = Enumerable.Range(0, audio.Length).Select(i => 300 + i * 1000.0 / rate).ToArray();
-            double? Find() => Detect(audio, times, audio.Length, rate, 300);
+            var packets = new List<Packet> { new(0, audio.Length, 300, false) };
+            double? Find() => Detect(audio, packets, rate, 300, out _);
             if (Find() != null) throw new Exception("Silent input matched.");
             int offset = rate / 100 + 7;
             for (int i = 0; i < Pattern.Length; i++) audio[offset + i] = -.25f * Pattern[i];
@@ -57,18 +92,31 @@ internal static class Timing
             Pattern.CopyTo(audio, offset + 500);
             if (Find() != null) throw new Exception("Ambiguous marker matched.");
             Array.Clear(audio, offset + 500, Pattern.Length);
-            for (int i = offset + 50; i < times.Length; i++) times[i] += 2;
+            int split = offset + 50;
+            packets[0] = new(0, split, 300, false);
+            packets.Add(new(split, audio.Length - split, 300 + split * 1000.0 / rate - .23, false));
+            CheckClock(packets, rate);
+            if (Detect(audio, packets, rate, 300, out bool suspect) is not double overlap ||
+                suspect || Math.Abs(overlap - ms) > .00001)
+                throw new Exception("An overlapping timestamp shifted the detected marker.");
+            packets[1] = packets[1] with { FirstMs = 299.9 };
+            CheckClock(packets, rate);
+            if (Detect(audio, packets, rate, 300, out suspect) == null || !suspect)
+                throw new Exception("Unreliable packet timestamp went undetected.");
+            packets[1] = packets[1] with { Gap = true };
             if (Find() != null) throw new Exception("Gap matched.");
         }
     }
 
-    public static object Measure(Wasapi output, Wasapi input, Wasapi? helper, bool loopback, int count)
+    public static (bool Complete, object Report) Measure(Wasapi output, Wasapi input, Wasapi? helper, bool loopback, int count)
     {
         int rate = output.Rate;
         if (input.Rate != rate) throw new InvalidOperationException("Capture and render mix rates must match.");
         int budget = checked((count + 15) * rate / 5);
         var audio = new float[budget];
-        var time = new double[budget];
+        var packets = new List<Packet>((count + 15) * 200);
+        ulong? expected = null;
+        int overlaps = 0, positionGaps = 0;
         var temp = new float[rate * 2];
         var send = new float[rate * 2];
         var sent = new double[count];
@@ -118,21 +166,25 @@ internal static class Timing
                 {
                     capture.GetNextPacketSize(out uint size);
                     if (size == 0) break;
-                    capture.GetBuffer(out nint data, out uint frames, out uint flags, out _, out ulong qpc);
+                    capture.GetBuffer(out nint data, out uint frames, out uint flags, out ulong position, out ulong qpc);
                     try
                     {
                         if (now >= begin && (flags & 1) != 0) discontinuities++;
-                        if ((flags & 4) != 0 || qpc == 0) { invalid++; continue; }
+                        if ((flags & 4) != 0 || qpc == 0) { invalid++; expected = null; continue; }
                         bool silent = (flags & 2) != 0;
                         if (frames > rate || frames > budget - used) throw new IOException("Capture exceeded budget.");
                         if (!silent) Marshal.Copy(data, temp, 0, (int)frames * 2);
                         double first = qpc / 10000.0;
-                        if (used > 0 && first <= time[used - 1]) throw new IOException("Non-monotonic capture timestamps.");
-                        for (int i = 0; i < frames; i++, used++)
+                        bool gap = expected != position || (flags & 1) != 0;
+                        if (expected.HasValue && expected != position) positionGaps++;
+                        if (packets.Count > 0)
                         {
-                            audio[used] = silent ? 0 : temp[i * 2];
-                            time[used] = first + i * 1000.0 / rate;
+                            var previous = packets[^1];
+                            if (first <= previous.FirstMs + (previous.Length - 1) * 1000.0 / rate) overlaps++;
                         }
+                        packets.Add(new(used, (int)frames, first, gap));
+                        expected = position + frames;
+                        for (int i = 0; i < frames; i++, used++) audio[used] = silent ? 0 : temp[i * 2];
                     }
                     finally { capture.ReleaseBuffer(frames); }
                 }
@@ -144,17 +196,22 @@ internal static class Timing
         output.Stop();
         input.Stop();
         helper?.Stop();
-        var samples = sent.Select(t => Detect(audio, time, used, rate, t)).ToArray();
+        double maxBoundaryErrorMs = CheckClock(packets, rate);
+        var suspect = new bool[count];
+        var samples = sent.Select((t, i) => Detect(audio, packets, rate, t, out suspect[i])).ToArray();
         double[] valid = samples.OfType<double>().Order().ToArray();
+        double[] stable = samples.Where((_, i) => !suspect[i]).OfType<double>().Order().ToArray();
         gaps.Sort();
         double? P(IList<double> values, double fraction) =>
             values.Count == 0 ? null : values[(int)Math.Ceiling(fraction * values.Count) - 1];
-        return new
+        return (stable.Length == count, new
         {
             rate, period, endPeriod, output.Capacity, requested = count, matched = valid.Length,
-            discontinuities, invalidTimestamps = invalid, emptyBufferObservations = empty,
+            discontinuities, positionGaps, overlaps, invalidTimestamps = invalid, emptyBufferObservations = empty,
+            maxBoundaryErrorMs, suspect, stableCount = stable.Length,
+            stableMedianMs = P(stable, .50), stableP95Ms = P(stable, .95), stableP99Ms = P(stable, .99),
             eventP50Ms = P(gaps, .50), eventP99Ms = P(gaps, .99), eventMaxMs = P(gaps, 1),
             medianMs = P(valid, .50), p95Ms = P(valid, .95), p99Ms = P(valid, .99), samples
-        };
+        });
     }
 }

@@ -65,12 +65,12 @@ try
     };
     using var helper = request.HasValue ? new Wasapi(render.Id) : null;
     helper?.Start(requested: request);
-    var result = Timing.Measure(output, input, helper, loopback, count);
+    var (complete, result) = Timing.Measure(output, input, helper, loopback, count);
     Console.WriteLine(JsonSerializer.Serialize(new
     {
         render = args[1], capture = args[2], before, helperFrames = request, output.Default, output.Min, result
     }));
-    return 0;
+    return complete ? 0 : 2;
 }
 catch (Exception error)
 {
