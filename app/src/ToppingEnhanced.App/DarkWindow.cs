@@ -54,6 +54,9 @@ internal static class DarkWindow
         return window;
     }
 
+    public static bool ConfirmLoopbackDiagnostics(Window owner) =>
+        Confirm(owner, L10n.Text("LoopbackDiagnostics"), L10n.Text("LoopbackDiagnosticInfo"), L10n.Text("StartDiagnostics"), false);
+
     public static bool ConfirmPresetNames(Window owner, int count) => Confirm(owner, L10n.Text("PresetImportConfirmation"),
         L10n.Format("ConfirmPresetNames", count), L10n.Text("ApplyToWindows"), false);
 

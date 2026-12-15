@@ -211,6 +211,16 @@
     <system:String x:Key="LoopbackNone">None</system:String>
     <system:String x:Key="LoopbackMore">{0} (+{1})</system:String>
     <system:String x:Key="SelectMix">Select Mix A–D</system:String>
+    <system:String x:Key="LoopbackDiagnostics">Hardware loopback diagnostics</system:String>
+    <system:String x:Key="StartDiagnostics">Start diagnostics</system:String>
+    <system:String x:Key="StopDiagnostics">Stop and save</system:String>
+    <system:String x:Key="MarkDiagnostic">Mark an audio issue</system:String>
+    <system:String x:Key="OpenDiagnostics">Open log folder</system:String>
+    <system:String x:Key="LoopbackDiagnosticInfo">Open active TOPPING hardware loopbacks in shared mode for up to four hours? Only timing and frame counts are logged locally. No sound is played or saved. You can mark a problem or stop from this menu.</system:String>
+    <system:String x:Key="DiagnosticStarted">Loopback diagnostics started.</system:String>
+    <system:String x:Key="DiagnosticMarked">Marked the current time in the diagnostic log.</system:String>
+    <system:String x:Key="DiagnosticStopped">Diagnostics finished. Open the log folder from Settings.</system:String>
+    <system:String x:Key="DiagnosticFailed">Loopback diagnostics failed. Check the recording devices and log folder.</system:String>
     <system:String x:Key="Settings">Settings</system:String>
     <system:String x:Key="SharedMobileMeter">The E2x2 OTG reports one shared Mobile IN level via HID 0x2204.</system:String>
     <system:String x:Key="Source">Source</system:String>

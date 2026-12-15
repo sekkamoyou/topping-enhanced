@@ -1,6 +1,8 @@
+using System;
+using System.Threading;
 using System.Runtime.InteropServices;
 
-namespace LatencyProbe;
+namespace ToppingEnhanced.App;
 
 // Single-threaded shared-mode probe. Each activation has its own stream and event.
 internal sealed class Wasapi : IDisposable

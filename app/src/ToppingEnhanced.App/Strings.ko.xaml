@@ -211,6 +211,16 @@
     <system:String x:Key="LoopbackNone">선택 안 함</system:String>
     <system:String x:Key="LoopbackMore">{0} 외 {1}</system:String>
     <system:String x:Key="SelectMix">Mix A–D 선택</system:String>
+    <system:String x:Key="LoopbackDiagnostics">하드웨어 루프백 진단</system:String>
+    <system:String x:Key="StartDiagnostics">진단 시작</system:String>
+    <system:String x:Key="StopDiagnostics">종료 및 저장</system:String>
+    <system:String x:Key="MarkDiagnostic">잡음 시각 표시</system:String>
+    <system:String x:Key="OpenDiagnostics">로그 폴더 열기</system:String>
+    <system:String x:Key="LoopbackDiagnosticInfo">사용 가능한 TOPPING 하드웨어 루프백을 공유 모드로 최대 4시간 엽니다. 시간과 프레임 통계만 이 PC에 기록합니다. 소리를 재생하거나 저장하지 않습니다. 이 메뉴에서 잡음이 들린 시각을 표시하거나 진단을 종료할 수 있습니다.</system:String>
+    <system:String x:Key="DiagnosticStarted">루프백 진단을 시작했습니다.</system:String>
+    <system:String x:Key="DiagnosticMarked">진단 로그에 현재 시각을 표시했습니다.</system:String>
+    <system:String x:Key="DiagnosticStopped">진단 종료 · 설정에서 로그 폴더를 열 수 있습니다.</system:String>
+    <system:String x:Key="DiagnosticFailed">루프백 진단 실패 · 녹음 장치와 로그 폴더를 확인하세요.</system:String>
     <system:String x:Key="Settings">설정</system:String>
     <system:String x:Key="SharedMobileMeter">E2x2 OTG는 모바일 입력의 공유 레벨을 HID 0x2204로 보고합니다.</system:String>
     <system:String x:Key="Source">소스</system:String>

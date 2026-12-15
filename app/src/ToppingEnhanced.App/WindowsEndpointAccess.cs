@@ -111,7 +111,7 @@ internal sealed class WindowsEndpointAccess : IAudioEndpointAccess, IEndpointVis
         ReadEndpointStates().Where(entry => SupportsVisibility(entry.Endpoint.Key) &&
             string.Equals(UsbInstance(entry.Endpoint), deviceInstance, StringComparison.OrdinalIgnoreCase)).ToArray();
 
-    private static List<VirtualEndpointState> ReadEndpointStates()
+    internal static List<VirtualEndpointState> ReadEndpointStates()
     {
         var result = new List<VirtualEndpointState>();
         var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumerator();

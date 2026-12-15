@@ -1242,6 +1242,8 @@ public partial class MainWindow : Window
         enableMeters = false;
         applyLayout = false;
         applyPreset = false;
+        var diagnostic = loopbackDiagnostics;
+        long started = diagnostic is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
         var current = Task.Run(() =>
         {
             if (deckCancellation.IsCancellationRequested) return new Frame(null, null, false, false, null, null, DeckSkipped: true);
@@ -1391,7 +1393,11 @@ public partial class MainWindow : Window
             }
             if (online && !wasOnline) _ = ReadEndpointNames();
         }
-        finally { exchange = null; }
+        finally
+        {
+            exchange = null;
+            diagnostic?.ExchangeCompleted(started);
+        }
     }
 
     private async Task SyncEndpointVisibilityAsync(string instance, PlaybackState playback, int[] slots, bool reconcileAll,
@@ -1884,6 +1890,7 @@ public partial class MainWindow : Window
         menu.Items.Add(restore);
         if (!preview)
         {
+            if (!mock) AddLoopbackDiagnostics(menu);
             Item(menu, L10n.Text("ReadDsp"), () => reread = true, online);
             if (!mock) Item(menu, L10n.Text("ReadWorkspace"), () => _ = hardware.ImportWorkspace(), hardware.CanImport);
             if (CanEditDsp && !meterEnabled) Item(menu, L10n.Text("EnableDspMeters"), () => enableMeters = true);
@@ -2048,7 +2055,8 @@ public partial class MainWindow : Window
         key is "DeviceOfflineNotice" or "DeviceReconnectingNotice" or "DeviceReconnectedNotice"
             or "NameSaved" or "EndpointRenamed" or "EndpointRenamedLive" or "InvalidEndpointName"
             or "PresetApplied" or "PresetExported" or "PresetNamesApplied" or "WorkspaceRead"
-            or "StreamMixUpgradeReady" or "AdminCancelled";
+            or "StreamMixUpgradeReady" or "AdminCancelled"
+            or "DiagnosticStarted" or "DiagnosticStopped" or "DiagnosticMarked";
 
     private void ShowResizeNotice(string key, params object?[] arguments) =>
         ShowPersistentNotice(new(key, arguments), pinned: true);
@@ -2303,6 +2311,8 @@ public partial class MainWindow : Window
         hardware.Disarm();
         try
         {
+            diagnosticStop?.Cancel();
+            if (diagnosticTask is { } stopping) await stopping;
             while (exchange is { } inFlight)
             {
                 await inFlight;
