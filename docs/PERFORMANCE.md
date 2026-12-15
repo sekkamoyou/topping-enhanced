@@ -18,7 +18,7 @@ Tests used Windows x64 and .NET 9.0.23 Release with tiered compilation disabled.
 
 The later HID trials use the already optimized `72b724c` as their common baseline. The sections below this comparison describe the earlier revisions through `7aa5ebe`.
 
-**Decision.** Use A for the direct Windows reader. It had the lowest visible process cycle rate and virtually the same hidden rate as B. B had shorter worst-case disposal in this sample, but required unsafe native buffer management. C alone left the main scheduling cost in place. The trials were independent. No combinations were benchmarked.
+**Decision.** Use A for the direct Windows reader with the [A2 shutdown change](#a2-reader-shutdown). The tables in this trial measure the original A. It had the lowest visible process cycle rate and virtually the same hidden rate as B. B had shorter worst-case disposal in this sample, but required unsafe native buffer management. C alone left the main scheduling cost in place. The trials were independent. No combinations were benchmarked.
 
 | Build | Read strategy |
 | --- | --- |
@@ -62,6 +62,21 @@ A uses a separate validated synchronous input handle for the lifetime of the ded
 Commit `93a7f5e` added two regression tests to A. The first exercises immediate cancellation and reopen with the actual HID transport and an isolated driver stub. The second checks that a repeated meter reading extends only its own lifetime and that invalid feedback cannot replace a valid value. All 367 Release tests passed with both live smoke and Node checks enabled.
 
 An additional WPF run with actual E2x2 OTG input verified dynamic meters on display and restore. With the window hidden, the app kept reading HID reports and stopped pushing UI updates. With a temporary Deck client connected, live levels continued to change while hidden. This client received 68 state frames for 65 targets, including 60 distinct frames and no errors. The test restored property 300 and verified all 1,848 routes and 44 output gains. It used no physical Deck buttons and issued no HID writes.
+
+### A2 reader shutdown
+
+In a separate instrumented run, 34 of 384 shutdowns of A took over 1 ms. In all 34, the reader entered `CancellationTokenRegistration.Dispose()` while the cancellation callback was still running. Registration cleanup alone took a median of 1.92 ms in those cases. Every first attempt to cancel the read succeeded.
+
+A2 (`e7f5024`) keeps the synchronous reads on the dedicated thread and the 10 ms retry for cancellation just before a read starts. After signaling that the loop has stopped, the reader asynchronously awaits callback completion before releasing the event and handles. `Unwrap()` makes the backend wait for that cleanup before completing disposal.
+
+The E2x2 OTG comparison ran A, A2, A2, A in separate processes, excluding eight warm-ups per process. Each build had 144 trials per condition. Only cancellation before reader entry required an instrumented copy. The other 432 trials per build timed the unmodified Core externally, closing immediately after construction, 1 ms later or after receiving reports. Across those 432 trials, p95 fell from 2.1849 to 0.3822 ms.
+
+| Build, all four conditions | Median | p95 | p99 | Maximum | Over 1 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A | 0.2182 ms | 2.1638 ms | 2.2283 ms | 2.2513 ms | 33/576 |
+| A2 | 0.2238 ms | 0.3538 ms | 0.4958 ms | 1.6763 ms | 1/576 |
+
+The one A2 outlier occurred when closing 1 ms after construction. All 1,152 shutdowns completed and both builds reopened successfully. A2 received 2,000 reports in 4.0005 seconds on one dedicated thread, with no reports in the 300 ms after disposal. A separate silent-pipe test delayed read entry by 24 ms. The fourth cancellation attempt released the blocked read in all 24 trials. All 367 Release tests passed with live smoke and Node checks enabled.
 
 ## Connected E2x2 OTG and Stream Deck Neo
 
