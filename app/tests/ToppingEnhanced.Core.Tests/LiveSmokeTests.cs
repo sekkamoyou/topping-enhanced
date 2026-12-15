@@ -17,17 +17,38 @@ public sealed class LiveSmokeAttribute : FactAttribute
 
 public sealed class LiveSmokeTests(ITestOutputHelper output)
 {
+    // Match the stereo pools accepted by Get-VirtualPoolLayout in deployment.ps1.
+    // Detect() alone deliberately tolerates incomplete or oversized driver reports.
+    internal static bool SupportedPool(int inputs, int outputs) =>
+        inputs % 2 == 0 && VirtualChannels.ValidCount(inputs / 2) &&
+        (outputs == inputs || VirtualChannels.HasStreamMix(inputs, outputs));
+
     [LiveSmoke]
     public async Task LiveSmoke()
     {
         using var native = new LiveTusbMixerBackend(readOnly: true);
         using var driver = new ReadOnlyMixer(native);
         Assert.Equal(2UL, driver.ProtocolVersion);
-        Assert.Equal(new MixerCounts(8, 10, 8, 10, 12, 12), driver.Counts);
+        var counts = driver.Counts;
+        Assert.Equal((8, 10, 8, 10), (counts.DevOut, counts.DevIn, counts.AppIn, counts.AppOut));
+        Assert.True(SupportedPool(counts.VirtIn, counts.VirtOut), $"Unsupported virtual pool: {counts}");
         var routing = new PlaybackRouting(driver);
-        var state = routing.Read(PlaybackState.Starter());
+        Assert.Equal(counts.VirtIn / 2, routing.PairCount);
+        Assert.Equal(counts.VirtOut > counts.VirtIn, routing.StreamMixAvailable);
+        var state = routing.Read(PlaybackState.Starter(routing.PairCount));
         var enabled = driver.ReadMetering();
         var level = routing.ReadMeters();
+        // The write-counting wrapper uses the generic path. Exercise the native
+        // read-only query twice as well, including reuse of the response buffer.
+        var direct = new PlaybackRouting(native);
+        for (int i = 0; i < 2; i++)
+        {
+            var frame = direct.ReadMeters();
+            Assert.Equal(routing.PairCount, frame.Channels.Length);
+            Assert.Equal(routing.PairCount, frame.Loopbacks.Length);
+            Assert.Equal(PlaybackState.BusCount, frame.Buses.Length);
+            Assert.Equal(level.StreamMix is not null, frame.StreamMix is not null);
+        }
         var map = routing.ReadMap();
         output.WriteLine($"{driver.InstanceId} / API {driver.DriverVersion} / protocol {driver.ProtocolVersion} / {driver.Counts}");
         output.WriteLine($"ID 200: bus assignments {string.Join(", ", state.Channels.Select(c => c.Bus + 1))}; {map.Length} nonzero routes.");
@@ -100,4 +121,21 @@ public sealed class LiveSmokeTests(ITestOutputHelper output)
             throw new InvalidOperationException("The live probe rejects DSP writes.");
         }
     }
+}
+
+public sealed class LivePoolTests
+{
+    [Theory]
+    [InlineData(2, 2, true)]
+    [InlineData(12, 12, true)]
+    [InlineData(24, 24, true)]
+    [InlineData(24, 26, true)]
+    [InlineData(0, 0, false)]
+    [InlineData(11, 11, false)]
+    [InlineData(12, 14, false)]
+    [InlineData(24, 22, false)]
+    [InlineData(24, 25, false)]
+    [InlineData(26, 26, false)]
+    public void OnlySupportedStereoPoolsPass(int inputs, int outputs, bool expected) =>
+        Assert.Equal(expected, LiveSmokeTests.SupportedPool(inputs, outputs));
 }
