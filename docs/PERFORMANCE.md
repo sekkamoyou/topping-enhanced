@@ -150,6 +150,8 @@ The installed Neo plugin automatically connected twice to each build. The client
 
 ### Marker timing
 
+These early measurements compare two revisions using one virtual endpoint. The [shared-mode latency probe](LATENCY.md) compares direct and virtual playback and records actual engine periods.
+
 | Median | Beta | Optimized | Trials per build |
 | --- | ---: | ---: | ---: |
 | WASAPI render loopback | 9.600 ms | 9.997 ms | 7 |
