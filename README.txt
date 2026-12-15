@@ -25,9 +25,17 @@ English
    Use the original USB port for rollback. Backups are kept under
    %LOCALAPPDATA%\ToppingEnhanced\backups.
 
+Individual OBS loopbacks
+
+Keep your separate Audio Input Capture sources. In Settings, open
+Hardware loopback diagnostics and choose Start diagnostics. Use Mark an
+audio issue to timestamp a report, then Stop and save and Open log folder.
+The session logs packet statistics without saving audio and stops on
+quit or after four hours. Stream Mix can stay off.
+
 Stream Mix for OBS
 
-For OBS, turn on Settings → Stream Mix. New sends start muted. Unmute
+For a combined source, turn on Settings → Stream Mix. New sends start muted. Unmute
 the channels you want to send, add an Audio Input Capture source in OBS,
 and choose Stream Mix. On older pools, approve the one-time expansion to
 use Stream Mix. Existing channels and loopback settings are preserved.
@@ -95,9 +103,16 @@ adjust the OBS feed. Set device options and routing in the mixer.
    실행합니다. 설치 당시의 USB 포트를 사용합니다. 백업 위치는
    %LOCALAPPDATA%\ToppingEnhanced\backups입니다.
 
+OBS 개별 루프백 진단
+
+OBS의 오디오 입력 캡처 소스를 각각 유지한 채 설정 → 하드웨어 루프백 진단에서
+진단 시작을 선택합니다. 잡음 시각 표시로 제보 시각을 남기고 종료 및 저장 후
+로그 폴더 열기로 확인합니다. 음성은 저장하지 않으며 앱 종료 시 또는 4시간 후
+자동으로 끝납니다. 스트림 믹스를 켤 필요가 없습니다.
+
 OBS용 스트림 믹스
 
-OBS에서 쓰려면 설정 → 스트림 믹스를 켭니다. 새 전송은 기본으로 음소거됩니다.
+소스를 합치려면 설정 → 스트림 믹스를 켭니다. 새 전송은 기본으로 음소거됩니다.
 방송에 넣을 채널만 음소거를 풀고 OBS에서 오디오 입력 캡처 소스를 추가해
 Stream Mix를 선택하세요. 기존 풀에서 스트림 믹스를 쓰려면 한 번만 확장을
 승인하세요. 기존 채널과 루프백 설정은 유지됩니다. 활성 풀에서 스트림 믹스를
