@@ -16,7 +16,7 @@ Tests used Windows x64 and .NET 9.0.23 Release with tiered compilation disabled.
 
 ## Connected E2x2 OTG and Stream Deck Neo
 
-Both builds opened the E2x2 OTG in read-only mode at 44.1 kHz with a 512-frame buffer, driver 5.74.0.18179, API 5.74.0.0 and DSP protocol 2. The device exposed 24 virtual inputs and 26 virtual outputs. Of 1,848 matrix routes, 42 were active. Hashes of the full matrix and 44 output gains matched across both builds, before and after the checks. The probes issued no DSP or HID writes.
+In the initial read-only comparison, both builds opened the E2x2 OTG at 44.1 kHz with a 512-frame buffer, driver 5.74.0.18179, API 5.74.0.0 and DSP protocol 2. The device exposed 24 virtual inputs and 26 virtual outputs. Of 1,848 matrix routes, 42 were active. Hashes of the full matrix and 44 output gains matched across both builds, before and after the checks. Those initial probes issued no DSP or HID writes.
 
 ### Live WPF process
 
@@ -43,11 +43,60 @@ To check the higher CPU times, four independent processes ran in the order below
 
 The optimized build used more visible CPU time in both paired comparisons. Hidden CPU time varied with run order. Process cycles measured with `QueryProcessCycleTime` fell in both states in both comparisons. The allocation reduction reproduced, but these runs do not establish a CPU time improvement.
 
-### Live data and plugin checks
+### Separating UI work from HID input
+
+A follow-up compared the two builds twice per condition in opposite orders. It measured process and UI thread cycles separately. The normal condition used the original meter setting (off). For the diagnostic condition, the harness kept the device handle and polling timers but replaced pending HID reads with a 250 ms wait. The third condition temporarily enabled DSP meters through property 300 and kept HID reads active.
+
+| Condition | Window | Process Mcycles/s, beta → optimized | UI Mcycles/s, beta → optimized | CPU ms/s, beta → optimized |
+| --- | --- | ---: | ---: | ---: |
+| Normal | Visible | 196.53 → 155.47 | 54.13 → 21.64 | 33.20 → 31.25 |
+| Normal | Hidden | 181.92 → 115.44 | 56.74 → 4.06 | 34.37 → 23.44 |
+| HID reads paused | Visible | 53.45 → 22.81 | 45.66 → 15.10 | 0.98 → below resolution |
+| HID reads paused | Hidden | 50.42 → 8.07 | 42.67 → 4.45 | 1.56 → 1.56 |
+| DSP meters enabled | Visible | 206.82 → 150.26 | 63.31 → 19.26 | 36.13 → 33.20 |
+| DSP meters enabled | Hidden | 173.91 → 117.74 | 52.98 → 4.20 | 23.44 → 21.10 |
+
+The earlier increase in visible CPU time did not repeat. Process and UI cycles fell in all six comparisons. CPU times are sums of measured kernel and user time, with 15.625 ms counter increments. The short runs do not establish a consistent change in CPU time.
+
+With the optimized window hidden, pausing 500 HID reports/s reduced completed ThreadPool work items from 1,004.74 to 8.75 per second. Process cycles fell by 93%, while UI cycles changed from 4.06 to 4.45 million/s. Decoding took about 0.11 µs per report. This points to the asynchronous input and completion path as the main remaining cost. The experiment cannot separate kernel I/O, scheduling and managed completion costs. The production reader still runs continuously to receive hardware changes and disconnects.
+
+With DSP meters enabled, the visible window received 341 frames on beta and 342 on the optimized build. Levels changed in 334 and 336 frames respectively. While hidden with no Deck connection, beta read 426 frames and the optimized build read zero. Visible allocations fell from 3,039,703 to 253,049 B/s and hidden allocations from 3,050,039 to 153,747 B/s.
+
+### Initial read-only data and plugin checks
 
 - Both builds returned 58 meter values on each of 176 requests over six seconds after a 1.2-second warm-up. The mean property 301 read fell from 9.628 to 3.961 µs and allocated 2,920 versus 1,272 bytes per call. Property 300 was off in both read-only sessions, so every DSP value was −120 dB. This measures response handling only. Both builds had fresh HID meter data in 92 of 92 hardware samples.
 - The installed plugin (1.2.0.2, Stream Deck 7.6.1.23033) differs from the repository manifest (0.8.0.0). For each build, a temporary read-only server used the configured pipe while the installed mixer was closed. The client process ID matched the installed plugin. Both servers sent an initial frame and two heartbeats without errors, with 65 targets, 10 available and none writable. The pipe closed after each run. This checks connectivity and transmission. The test did not observe the physical display, press buttons, change audio levels or measure moving DSP peaks.
-- The unmodified `LiveSmokeTests` expected 12/12 virtual channels and failed its channel count assertion. A temporary copy with only those expected counts changed to 24/26 passed the remaining checks. The original test remains unchanged.
+- The original `LiveSmokeTests` assumed 12/12 virtual channels. Commit `5b120fb` checks the fixed physical counts and accepts symmetric pools of 1–12 stereo pairs or the 24/26 Stream Mix layout. It also exercises two successive prepared native meter queries on a read-only connection. Ten offline cases cover both supported and malformed pools.
+
+### Active signal checks
+
+Both builds ran the WPF `ApplyStreamDeckAsync` command handler and `PlaybackRouting.ApplyChanges` against an idle virtual 23/24 pair. The test blocked physical sends before playing the low-level stereo marker, scoped writes to the two virtual loopback routes, and checked each gain by reading the driver. Meter readings below are from the DSP output, in dBFS.
+
+| Command | Beta L / R | Optimized L / R | Driver gain, both builds |
+| --- | ---: | ---: | ---: |
+| Unity | −50.73 / −56.73 | −50.66 / −56.80 | 16,777,216 |
+| Attenuate 12 dB | −62.68 / −68.67 | −62.70 / −68.79 | 4,214,246 |
+| Mute | −120 / −120 | −120 / −120 | 0 |
+| Unmute | −62.68 / −68.75 | −62.70 / −68.84 | 4,214,246 |
+| Return to unity | −50.71 / −56.63 | −50.71 / −56.75 | 16,777,216 |
+
+Both builds preserved separate −12 and −18 dB gains when moving a silent stereo pair to another bus and back. While the signal played, disabling property 300 held the reported levels at −120 dB. Enabling it restored changing levels.
+
+The installed Neo plugin automatically connected twice to each build. The client PID matched the plugin on each connection. The server published 65 targets and 10 targets had changing peaks. State updates continued through hide and restore, with 100 frames on beta and 97 on the optimized build, and no transmission errors. The live plugin connection was read-only. An isolated WPF command path drove the gain and mute tests. Physical key presses and the actual Neo display were outside the automated checks.
+
+### Marker timing
+
+| Median | Beta | Optimized | Trials per build |
+| --- | ---: | ---: | ---: |
+| WASAPI render loopback | 9.600 ms | 9.997 ms | 7 |
+| DSP input meter first rise | 15.728 ms | 15.046 ms | 6 |
+| DSP output meter first rise | 15.869 ms | 15.477 ms | 5 |
+
+The WASAPI measurement uses marker cross-correlation and capture packet QPC timestamps at the virtual render endpoint, upstream of the driver mix. The other two measurements time the first positive meter detection relative to the scheduled marker. Polling affects those results. These small samples do not demonstrate a latency change.
+
+All 12 ordinary virtual recording pairs were disabled. Temporarily enabling capture 23/24 changed the Windows default device automatically, so the probe reversed the change before sending any signal. Stream Mix was the default recording endpoint and was left alone. The driver exposed both directions of virtual 23/24 to ASIO, but Cantabile already had the TOPPING ASIO DLL loaded. The tests did not open a competing session. Neither a post-mix recording round trip nor a physical analog round trip was measured.
+
+After the tests, a fresh connection confirmed matching hashes for 1,848 routes and 44 output gains, all six Windows default endpoint roles, endpoint visibility, metering off, 44.1 kHz and a 512-frame buffer. No test audio was saved.
 
 ## Mock hardware — whole WPF process
 
@@ -101,9 +150,10 @@ Numbers are medians of seven warmed batches. Time and current-thread allocation 
 
 ## Verification
 
-The Release test run at `7aa5ebe` passed 354 offline tests. Run from the repository root on Windows with the .NET 9 SDK.
+The original run at `7aa5ebe` passed 354 offline tests. After the test update at `5b120fb`, all 365 tests passed on Windows with no filter, including the real 24/26 device and the Node client test. The Node test uses an isolated WPF fixture. Run from the repository root on Windows with the .NET 9 SDK, Node.js and a connected E2x2 OTG.
 
 ```powershell
-$env:TOPPING_LIVE_SMOKE = '0'
-dotnet test app/ToppingEnhanced.sln -c Release --filter 'FullyQualifiedName!~LiveSmokeTests' -warnaserror
+$env:TOPPING_LIVE_SMOKE = '1'
+$env:TOPPING_STREAMDECK_NODE_TEST = '1'
+dotnet test app/ToppingEnhanced.sln -c Release -warnaserror
 ```
