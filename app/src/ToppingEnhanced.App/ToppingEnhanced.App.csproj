@@ -19,5 +19,6 @@
     <EmbeddedResource Include="../../../scripts/setup-strings.ps1" LogicalName="VirtualPairs.setup-strings.ps1" />
   </ItemGroup>
   <ItemGroup><InternalsVisibleTo Include="ToppingEnhanced.Core.Tests" /></ItemGroup>
+  <ItemGroup><InternalsVisibleTo Include="LatencyProbe" /></ItemGroup>
   <ItemGroup><ProjectReference Include="..\ToppingEnhanced.Core\ToppingEnhanced.Core.csproj" /></ItemGroup>
 </Project>
