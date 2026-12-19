@@ -33,6 +33,16 @@ Add or remove pairs within the installed pool without UAC or a device restart. R
 
 Renaming either side gives both Windows endpoints the same name. Clear the name to restore their separate numbered defaults. Windows may request administrator approval. Use **Settings → Restore Windows Names** to reapply a saved name after reconnecting.
 
+## Diagnose individual OBS loopbacks
+
+Keep the separate **Audio Input Capture** sources for Loopback 1+2, 3+4 and 5+6 in OBS. Stream Mix can remain off.
+
+1. Choose **Settings → Hardware loopback diagnostics → Start diagnostics**. This opens the active hardware loopbacks in shared mode.
+2. Choose **Mark an audio issue** when you hear a problem or a viewer reports one. Allow for stream delay when comparing reports.
+3. Choose **Stop and save**, then **Open log folder**. Closing to the tray keeps the session running. It stops after four hours or when you quit.
+
+Diagnostics are off by default. The [CSV log](docs/LOOPBACK-DIAGNOSTICS.md) contains timing and frame statistics without audio. Windows may indicate that recording devices are in use.
+
 ## Stream Mix for OBS
 
 Turn on **Settings → Stream Mix** to show the fifth lane. Its master and stereo sends are independent of the four Playback buses, DAW mode, and individual loopbacks. **New sends start muted.** Unmute the channels you want to send, then add an **Audio Input Capture** source in OBS and select **Stream Mix**. The app waits for Windows to make the recording endpoint available before sending audio.

@@ -102,6 +102,9 @@ public sealed class LiveTusbMixerBackend : IMixerBackend
         meterCleanup = enabled;
     }
 
+    internal Func<double[]> PrepareMeters(MeterAddress[] selectors) =>
+        DspMixerProtocol.PrepareMeters(selectors, api.Get);
+
     public double[] ReadMeters(IReadOnlyList<MeterAddress> addresses)
     {
         var packet = DspMixerProtocol.Meters(addresses);

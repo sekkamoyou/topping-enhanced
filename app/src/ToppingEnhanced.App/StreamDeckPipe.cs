@@ -74,18 +74,20 @@ internal sealed class StreamDeckPipe : IDisposable
 
         async Task PublishAsync()
         {
-            byte[]? previous = null;
+            DeckSnapshot? previous = null;
+            byte[]? frame = null;
             long sentAt = 0;
             while (!token.IsCancellationRequested)
             {
-                byte[] frame = StreamDeckProtocol.Encode(await snapshot(token));
-                long now = Environment.TickCount64;
-                if (Interlocked.Exchange(ref refresh, 0) != 0 || !frame.AsSpan().SequenceEqual(previous) ||
-                    now - sentAt >= Heartbeat.TotalMilliseconds)
+                var current = await snapshot(token);
+                bool changed = !current.SameState(previous);
+                if (Interlocked.Exchange(ref refresh, 0) != 0 || changed ||
+                    Environment.TickCount64 - sentAt >= Heartbeat.TotalMilliseconds)
                 {
+                    if (changed || frame is null) frame = StreamDeckProtocol.Encode(current);
                     await WriteAsync(frame);
                     sentAt = Environment.TickCount64;
-                    previous = frame;
+                    previous = current;
                 }
                 await Task.Delay(UpdatePeriod, token);
             }

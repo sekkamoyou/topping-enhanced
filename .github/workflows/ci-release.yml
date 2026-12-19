@@ -81,6 +81,11 @@ jobs:
           dotnet-version: 9.0.x
       - name: Run offline unit tests
         run: dotnet test app/ToppingEnhanced.sln -c Release --filter 'FullyQualifiedName!~LiveSmokeTests' -warnaserror
+      - name: Check the latency probe with synthetic signals
+        run: |
+          dotnet build app/tools/LatencyProbe -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet app/tools/LatencyProbe/bin/Release/net9.0-windows/LatencyProbe.dll self-test
       - uses: actions/setup-node@v6
         with:
           node-version: 24

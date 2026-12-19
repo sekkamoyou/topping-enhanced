@@ -99,9 +99,30 @@ public static class DspMixerProtocol
     {
         Require(bytes, 301, checked(8 + 8 * count));
         var result = new double[count];
-        for (int i = 0; i < count; i++)
-            result[i] = MeterToDb(BinaryPrimitives.ReadUInt16LittleEndian(bytes[(14 + i * 8)..]));
+        DecodeLevels(bytes, result);
         return result;
+    }
+
+    private static void DecodeLevels(ReadOnlySpan<byte> bytes, Span<double> result)
+    {
+        for (int i = 0; i < result.Length; i++)
+            result[i] = MeterToDb(BinaryPrimitives.ReadUInt16LittleEndian(bytes[(14 + i * 8)..]));
+    }
+
+    // The caller owns the scratch result until the next synchronous query.
+    internal static Func<double[]> PrepareMeters(MeterAddress[] selectors, Action<byte[]> get)
+    {
+        var request = Meters(selectors);
+        var packet = new byte[request.Length];
+        var levels = new double[selectors.Length];
+        return () =>
+        {
+            request.CopyTo(packet, 0); // The driver can overwrite every byte, even on failure.
+            get(packet);
+            Require(packet, 301, request.Length);
+            DecodeLevels(packet, levels);
+            return levels;
+        };
     }
 
     // Firmware returns a signed centi-dB RMS level with a -120 dB floor and +6 dB calibration.

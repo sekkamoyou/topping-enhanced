@@ -180,6 +180,7 @@ public sealed record ChannelConfiguration(PlaybackState Playback, bool HasLayout
 public sealed class ChannelConfigStore
 {
     private readonly string path;
+    private byte[]? lastWritten;
     public ChannelConfigStore(string? directory = null) => path = Path.Combine(directory ??
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "topping-enhanced"), "channel-config.json");
 
@@ -206,6 +207,29 @@ public sealed class ChannelConfigStore
     public void Save(ChannelConfiguration configuration)
     {
         configuration.Validate();
-        PresetStore.Write(path, configuration);
+        var bytes = PresetStore.SerializeConfig(configuration);
+        // Stream preferences are saved immediately, then acknowledged by the DSP.
+        // Never suppress recovery if another process removed or replaced the file.
+        if (bytes.AsSpan().SequenceEqual(lastWritten) && MatchesFile(bytes)) return;
+        PresetStore.WriteBytes(path, bytes);
+        lastWritten = bytes;
+    }
+
+    private bool MatchesFile(ReadOnlySpan<byte> expected)
+    {
+        try
+        {
+            using var file = File.OpenRead(path);
+            if (file.Length != expected.Length) return false;
+            Span<byte> buffer = stackalloc byte[4096];
+            while (!expected.IsEmpty)
+            {
+                int count = file.Read(buffer);
+                if (count == 0 || count > expected.Length || !expected[..count].SequenceEqual(buffer[..count])) return false;
+                expected = expected[count..];
+            }
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
     }
 }

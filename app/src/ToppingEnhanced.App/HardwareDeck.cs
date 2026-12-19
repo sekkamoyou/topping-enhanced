@@ -64,6 +64,9 @@ internal sealed partial class HardwareWorkspaceView : IAsyncDisposable
     private readonly Func<EndpointKey, double, InlineEndpointName> nameEditor;
     private readonly DispatcherTimer timer;
     private readonly List<Action<HardwareSnapshot?>> renderers = [];
+    private readonly List<Action> meterRenderers = [];
+    private bool controlsPending;
+    private bool showMeters = true;
     private readonly List<Action> assignmentRenderers = [];
     private readonly ToggleButton[] tabs = new ToggleButton[TabKeys.Length];
     private readonly FrameworkElement[] contents = new FrameworkElement[TabKeys.Length];
@@ -155,6 +158,7 @@ internal sealed partial class HardwareWorkspaceView : IAsyncDisposable
         ClosePopovers();
         popovers.Clear();
         renderers.Clear();
+        meterRenderers.Clear();
         assignmentRenderers.Clear();
         var deck = new Grid { Background = Tone("TrayTone") };
         Root = deck;
@@ -257,6 +261,14 @@ internal sealed partial class HardwareWorkspaceView : IAsyncDisposable
     }
 
     public void Start() { if (!preview) timer.Start(); }
+
+    public void SetPolling(int milliseconds, bool visible)
+    {
+        timer.Interval = TimeSpan.FromMilliseconds(milliseconds);
+        if (showMeters == visible) return;
+        showMeters = visible;
+        if (visible) foreach (var update in meterRenderers) update();
+    }
 
     public void Expand(bool value)
     {
@@ -493,7 +505,7 @@ internal sealed partial class HardwareWorkspaceView : IAsyncDisposable
             strip.Children.Add(fader.Root);
             var meter = new LedMeter { Margin = new Thickness(0, 6, 0, 0) };
             strip.Children.Add(meter);
-            renderers.Add(s => meter.Push(new(s?.Meters.GetValueOrDefault(l, -120) ?? -120, s?.Meters.GetValueOrDefault(r, -120) ?? -120)));
+            BindMeter(meter, l, r);
 
             var solo = Switch("SOLO", () => Edit(HardwareField.Solo), s => Flag(Current(s)?.Side(side), x => x.Solo));
             var pan = PanControl(() => Edit(HardwareField.Pan), Current, () => side, source != 0,
@@ -760,7 +772,7 @@ internal sealed partial class HardwareWorkspaceView : IAsyncDisposable
         bool syncingSource = false;
         void SyncSource(HardwareSnapshot? s)
         {
-            if (select.IsDropDownOpen) return;
+            if (select.IsDropDownOpen) { controlsPending = true; return; }
             int? source = ReadOutputSource(s, output);
             IEnumerable<Option> options = OutputSources;
             if (source is 4 or 6)
@@ -1109,6 +1121,7 @@ internal sealed partial class HardwareWorkspaceView : IAsyncDisposable
 
     public void PushLoopbackMeters(StereoLevel[]? levels)
     {
+        if (!preview && (!expanded || selectedTab != HardwareTab.VirtualLoopback)) return;
         foreach (var (slot, meter) in loopbackMeters)
             meter.Push(levels is not null && slot < levels.Length ? levels[slot] : StereoLevel.Quiet);
     }
@@ -1384,6 +1397,7 @@ internal sealed partial class HardwareWorkspaceView : IAsyncDisposable
                 if (value.HasValue) Display(value.Value, flag == 1);
                 else fader.Reading.Text = "—";
             }
+            else controlsPending = true;
             toggle.IsEnabled = ControlsEnabled(s) && Available(s) && s!.Workspace is not null;
             toggle.IsChecked = flag.HasValue ? flag == 1 : null;
         });
@@ -1501,6 +1515,7 @@ internal sealed partial class HardwareWorkspaceView : IAsyncDisposable
             presets.IsEnabled = slider.IsEnabled;
             slider.IsMuted = isMuted(s);
             if (!active()) slider.Value = value ?? 50;
+            else controlsPending = true;
             Display();
         });
         return chip;
@@ -1536,7 +1551,12 @@ internal sealed partial class HardwareWorkspaceView : IAsyncDisposable
             active = false;
             if (slider.Value != start) await commit(slider.Value);
         };
-        slider.LostKeyboardFocus += (_, _) => active = false;
+        slider.LostKeyboardFocus += (_, _) =>
+        {
+            // A canceled gesture can leave the thumb ahead of the unchanged device value.
+            if (active) controlsPending = true;
+            active = false;
+        };
         slider.StepCompleted += async (_, _) =>
         {
             active = false;
@@ -1564,9 +1584,19 @@ internal sealed partial class HardwareWorkspaceView : IAsyncDisposable
         var meter = new LedMeter(stereo: true);
         Put(row, meter, 1);
 
-        renderers.Add(s => meter.Push(new(Level(leftKey), Level(rightKey))));
-        double Level(ushort? key) => key is ushort address ? latest?.Meters.GetValueOrDefault(address, -120) ?? -120 : -120;
+        BindMeter(meter, leftKey, rightKey);
         return row;
+    }
+
+    private void BindMeter(LedMeter meter, ushort? left, ushort? right)
+    {
+        void Update()
+        {
+            if (preview || showMeters && meter.IsVisible) meter.Push(Level(left), Level(right));
+        }
+        meterRenderers.Add(Update);
+        meter.IsVisibleChanged += (_, _) => { if (meter.IsVisible) Update(); };
+        double Level(ushort? key) => key is ushort address ? latest?.Meters.GetValueOrDefault(address, -120) ?? -120 : -120;
     }
 
     private static ComboBox Picker(string name, Option[]? source = null)
@@ -1602,6 +1632,7 @@ internal sealed partial class HardwareWorkspaceView : IAsyncDisposable
                 picker.ItemsSource = offered.Select(value => new Option(value, display(value))).ToArray();
             }
             if (!picker.IsDropDownOpen) picker.SelectedValue = read(s.Driver);
+            else controlsPending = true;
         });
         return group;
     }
@@ -1666,6 +1697,8 @@ internal sealed partial class HardwareWorkspaceView : IAsyncDisposable
     {
         if (closing || resizeSuspended) return;
         long now = Environment.TickCount64;
+        HardwareSnapshot? sample = null;
+        bool hadWorkspaceError = workspaceError;
         try
         {
             if (now >= nextWorkspace && CanImport)
@@ -1674,7 +1707,8 @@ internal sealed partial class HardwareWorkspaceView : IAsyncDisposable
                 await RefreshWorkspace();
             }
             if (resizeSuspended) return;
-            if (backend is { } stale && !stale.Read().Connected)
+            sample = backend?.Read();
+            if (backend is { } stale && sample is { Connected: false })
             {
                 backend = null;
                 await Task.Run(async () => await stale.DisposeAsync());
@@ -1695,8 +1729,9 @@ internal sealed partial class HardwareWorkspaceView : IAsyncDisposable
                 connectionError = false;
                 nextRefresh = now + 1500;
             }
-            else if (backend?.Read().Connected == true && now >= nextRefresh)
+            else if (backend is not null && now >= nextRefresh)
             {
+                sample = null; // The refresh can replace the driver state.
                 nextRefresh = now + 1500;
                 var current = backend;
                 try { await Task.Run(async () => await current.RefreshAsync()); }
@@ -1712,10 +1747,38 @@ internal sealed partial class HardwareWorkspaceView : IAsyncDisposable
         }
         catch (Exception error) when (Expected(error))
         {
+            sample = null;
             if (!connectionError) CrashLog.Write("Hardware connection", error);
             connectionError = true;
         }
+        // Only timer ticks can skip controls. UI edits and assignment changes always render.
+        if (sample is { Connected: true } && !controlsPending && !editingHardware &&
+            hadWorkspaceError == workspaceError && SameControls(latest, sample))
+        {
+            if (ReferenceEquals(latest, sample)) return;
+            latest = sample;
+            if (showMeters) foreach (var update in meterRenderers) update();
+            return;
+        }
         Render();
+    }
+
+    internal static bool SameControls(HardwareSnapshot? previous, HardwareSnapshot current)
+    {
+        // Workspace and driver are replaced on edits. HID dictionaries are copied on every read.
+        return previous is not null && previous.Connected == current.Connected && previous.Armed == current.Armed &&
+            previous.DevicePath == current.DevicePath && ReferenceEquals(previous.Driver, current.Driver) &&
+            ReferenceEquals(previous.Workspace, current.Workspace) &&
+            SameValues(previous.Values, current.Values) && SameValues(previous.Observed, current.Observed);
+
+        static bool SameValues(IReadOnlyDictionary<ushort, int> a, IReadOnlyDictionary<ushort, int> b)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            if (a.Count != b.Count) return false;
+            foreach (var (key, value) in a)
+                if (!b.TryGetValue(key, out int other) || other != value) return false;
+            return true;
+        }
     }
 
     public async Task ImportWorkspace()
@@ -1793,6 +1856,7 @@ internal sealed partial class HardwareWorkspaceView : IAsyncDisposable
         rendering = true;
         try
         {
+            controlsPending = false;
             protection.IsChecked = IsArmed;
             protection.IsEnabled = !readOnly && !resizeSuspended && latest?.Connected == true;
             AutomationProperties.SetItemStatus(protection, readOnly ? L10n.Text("ReadOnly") : IsArmed ? L10n.Text("Armed") : L10n.Text("Disarmed"));
@@ -1807,6 +1871,7 @@ internal sealed partial class HardwareWorkspaceView : IAsyncDisposable
                 }.Where(line => !string.IsNullOrEmpty(line)));
 
             foreach (var update in renderers) update(latest);
+            foreach (var update in meterRenderers) update();
         }
         finally { rendering = false; }
         var sources = AllOutputs.Select(output => (ReadOutputSource(latest, output) ?? 0,

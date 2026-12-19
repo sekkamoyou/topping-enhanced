@@ -120,6 +120,7 @@ public partial class MainWindow : Window
     private bool exchanged;
     private PlaybackState state = PlaybackState.Starter();
     private PlaybackState applied = PlaybackState.Starter();
+    private ExchangePlan? exchangePlan;
     private bool rendering = true;
     private bool online;
     private bool closing;
@@ -228,11 +229,27 @@ public partial class MainWindow : Window
         tray.MouseClick += (_, args) => { if (args.Button == Forms.MouseButtons.Left) RestoreWindow(); };
         tray.MouseDoubleClick += (_, args) => { if (args.Button == Forms.MouseButtons.Left) RestoreWindow(); };
         Closing += WindowClosing;
-        timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(34) };
+        timer = new DispatcherTimer(DispatcherPriority.Background);
         timer.Tick += (_, _) => _ = ExchangeAsync();
+        IsVisibleChanged += (_, _) => UpdatePolling();
+        StateChanged += (_, _) => UpdatePolling();
+        if (streamDeckAllowed && config.StreamDeckEnabled) StartStreamDeck(StreamDeckProtocol.PipeName);
+        UpdatePolling();
         timer.Start();
         hardware.Start();
-        if (streamDeckAllowed && config.StreamDeckEnabled) StartStreamDeck(StreamDeckProtocol.PipeName);
+    }
+
+    private bool MixerVisible => IsVisible && WindowState != WindowState.Minimized;
+
+    internal static (int DspMs, int HardwareMs, bool Sample) Polling(bool visible, bool deck) =>
+        (visible || deck ? 34 : 250, visible || deck ? 65 : 250, visible || deck);
+
+    private void UpdatePolling()
+    {
+        if (timer is null || closing || exiting) return;
+        var poll = Polling(MixerVisible, streamDeck is not null);
+        timer.Interval = TimeSpan.FromMilliseconds(poll.DspMs);
+        hardware.SetPolling(poll.HardwareMs, MixerVisible);
     }
 
     private void BuildMixerView()
@@ -1175,6 +1192,27 @@ public partial class MainWindow : Window
         }
     }
 
+    // UI edits replace these records. Reuse only the pure routing calculation, never a device
+    // read or a write result. Endpoint confirmation can change without a playback edit.
+    internal sealed record ExchangePlan(PlaybackState Model, PlaybackState Baseline, ChannelConfiguration Config,
+        int Pairs, bool Available, bool EndpointReady, int[] DesiredSlots, int[] VisibleSlots, PlaybackState Requested, bool Changed)
+    {
+        internal static ExchangePlan Prepare(ExchangePlan? previous, PlaybackState model, PlaybackState baseline,
+            ChannelConfiguration config, int pairs, bool available, bool endpointReady)
+        {
+            if (previous is not null && ReferenceEquals(previous.Model, model) &&
+                ReferenceEquals(previous.Baseline, baseline) && ReferenceEquals(previous.Config, config) &&
+                previous.Pairs == pairs && previous.Available == available && previous.EndpointReady == endpointReady)
+                return previous;
+
+            var desired = config.VisibleSlots(VirtualChannels.MaxVirtualPairs);
+            var visible = config.VisibleSlots(Math.Min(pairs, model.Channels.Length));
+            var requested = ProjectForDevice(model, pairs, visible, available, endpointReady);
+            return new(model, baseline, config, pairs, available, endpointReady, desired, visible, requested,
+                HasDspChanges(baseline, requested));
+        }
+    }
+
     private async Task ExchangeAsync(CancellationToken deckCancellation = default)
     {
         if (closing || changingPairs || exchange is not null) return;
@@ -1186,26 +1224,31 @@ public partial class MainWindow : Window
         bool reset = resetDeviceSession;
         resetDeviceSession = false;
         var model = state;
-        var desiredSlots = config.VisibleSlots(VirtualChannels.MaxVirtualPairs);
-        var visibleSlots = VisibleSlots();
-        var requested = ForDevice(model, visibleSlots);
         var baseline = applied;
+        var plan = exchangePlan = ExchangePlan.Prepare(exchangePlan, model, baseline, config, provisionedPairs,
+            streamMixAvailable, !UsesWindowsStreamEndpoint || streamEndpoint.Ready);
+        var desiredSlots = plan.DesiredSlots;
+        var visibleSlots = plan.VisibleSlots;
+        var requested = plan.Requested;
         bool layout = applyLayout;
         bool preset = applyPreset;
-        bool apply = CanEditDsp && (preset || layout || HasDspChanges(baseline, requested));
+        bool apply = CanEditDsp && (preset || layout || plan.Changed);
         bool activityChanged = CanEditDsp && !appliedSlots.SequenceEqual(visibleSlots);
         bool sync = reread;
         bool activate = enableMeters;
         bool readMap = map is not null;
+        bool sampleMeters = preview || Polling(MixerVisible, streamDeck is not null).Sample;
         reread = false;
         enableMeters = false;
         applyLayout = false;
         applyPreset = false;
+        var diagnostic = loopbackDiagnostics;
+        long started = diagnostic is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
         var current = Task.Run(() =>
         {
             if (deckCancellation.IsCancellationRequested) return new Frame(null, null, false, false, null, null, DeckSkipped: true);
             return RunExchange(baseline, model, requested, desiredSlots, apply, layout, preset,
-                sync && !apply && !activityChanged, activate, readMap, checkDevice, reset, activityChanged);
+                sync && !apply && !activityChanged, activate, readMap, checkDevice, reset, activityChanged, sampleMeters);
         });
         exchange = current;
         try
@@ -1233,8 +1276,9 @@ public partial class MainWindow : Window
             if (!online) streamPool = StreamPoolProvisioning.Unknown;
             else if (frame.StreamPool is { } observedPool) streamPool = observedPool;
             if (wasOnline && !online && !availabilityChanged) _ = endpointVisibility.StopAsync();
+            bool connectionChanged = !wasOnline || !online || driverVersion != frame.Version || meterEnabled != frame.Metering;
             meterEnabled = frame.Metering;
-            SetConnection(frame.Version);
+            if (connectionChanged) SetConnection(frame.Version);
             if (online && !wasOnline) CompleteConnection();
             if (frame.Error is { } error)
             {
@@ -1329,7 +1373,8 @@ public partial class MainWindow : Window
             if (availabilityChanged || isolationChanged && frame.Read is null) Render();
             if (frame.Metering && notice?.Key is "MeterOffNotice" or "DspMeterUnavailable") Notify("");
             deckMeterSampleAt = frame.MeterSampleAt;
-            PushMeters(frame.Meters);
+            if (preview || MixerVisible) PushMeters(frame.Meters);
+            else lastMeters = frame.Meters; // Stream Deck still consumes samples with the mixer hidden.
             if (frame.Map is { } weights)
             {
                 lastMap = weights;
@@ -1337,7 +1382,8 @@ public partial class MainWindow : Window
             }
             // Publish visibility only after the DSP exchange has applied the corresponding routes.
             bool reconcileAll = !wasOnline || provisionedPairs != previousPairs || availabilityChanged || preset && frame.Applied;
-            bool ordinarySync = reconcileAll || !appliedSlots.SequenceEqual(previousSlots) || LoopbackSelectionChanged(baseline, applied);
+            bool ordinarySync = reconcileAll || !appliedSlots.SequenceEqual(previousSlots) ||
+                (!ReferenceEquals(baseline, applied) && LoopbackSelectionChanged(baseline, applied));
             bool syncStream = UsesWindowsStreamEndpoint && streamMixAvailable && model.StreamMix.Enabled == state.StreamMix.Enabled &&
                 (reconcileAll || streamEndpoint.IsDue(Environment.TickCount64) || (ordinarySync && streamEndpoint.Pending));
             if (!exiting && online && backend?.InstanceId is { } instance && (ordinarySync || syncStream))
@@ -1347,7 +1393,11 @@ public partial class MainWindow : Window
             }
             if (online && !wasOnline) _ = ReadEndpointNames();
         }
-        finally { exchange = null; }
+        finally
+        {
+            exchange = null;
+            diagnostic?.ExchangeCompleted(started);
+        }
     }
 
     private async Task SyncEndpointVisibilityAsync(string instance, PlaybackState playback, int[] slots, bool reconcileAll,
@@ -1427,7 +1477,7 @@ public partial class MainWindow : Window
     };
 
     private Frame RunExchange(PlaybackState baseline, PlaybackState model, PlaybackState requested, int[] desiredSlots,
-        bool apply, bool layout, bool preset, bool sync, bool activate, bool readMap, bool checkDevice, bool reset, bool activityChanged)
+        bool apply, bool layout, bool preset, bool sync, bool activate, bool readMap, bool checkDevice, bool reset, bool activityChanged, bool sampleMeters)
     {
         try
         {
@@ -1462,7 +1512,7 @@ public partial class MainWindow : Window
                 router.MuteInactivePairs(desiredSlots);
             long now = Environment.TickCount64;
             var (meteringActive, meteringError) = metering.Refresh(router, now, newConnection, activate);
-            var meters = meteringActive ? router.ReadMeters() : null;
+            var meters = meteringActive && sampleMeters ? router.ReadMeters() : null;
             long? meterSampleAt = meters is null ? null : Environment.TickCount64;
             bool[]? isolation = null;
             if (newConnection || sync || didApply || now >= nextIsolationRead)
@@ -1840,6 +1890,7 @@ public partial class MainWindow : Window
         menu.Items.Add(restore);
         if (!preview)
         {
+            if (!mock) AddLoopbackDiagnostics(menu);
             Item(menu, L10n.Text("ReadDsp"), () => reread = true, online);
             if (!mock) Item(menu, L10n.Text("ReadWorkspace"), () => _ = hardware.ImportWorkspace(), hardware.CanImport);
             if (CanEditDsp && !meterEnabled) Item(menu, L10n.Text("EnableDspMeters"), () => enableMeters = true);
@@ -2004,7 +2055,8 @@ public partial class MainWindow : Window
         key is "DeviceOfflineNotice" or "DeviceReconnectingNotice" or "DeviceReconnectedNotice"
             or "NameSaved" or "EndpointRenamed" or "EndpointRenamedLive" or "InvalidEndpointName"
             or "PresetApplied" or "PresetExported" or "PresetNamesApplied" or "WorkspaceRead"
-            or "StreamMixUpgradeReady" or "AdminCancelled";
+            or "StreamMixUpgradeReady" or "AdminCancelled"
+            or "DiagnosticStarted" or "DiagnosticStopped" or "DiagnosticMarked";
 
     private void ShowResizeNotice(string key, params object?[] arguments) =>
         ShowPersistentNotice(new(key, arguments), pinned: true);
@@ -2259,6 +2311,8 @@ public partial class MainWindow : Window
         hardware.Disarm();
         try
         {
+            diagnosticStop?.Cancel();
+            if (diagnosticTask is { } stopping) await stopping;
             while (exchange is { } inFlight)
             {
                 await inFlight;
